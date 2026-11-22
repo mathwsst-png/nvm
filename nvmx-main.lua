@@ -2853,7 +2853,28 @@ function Session.learnPunch(seconds)
         return orig(...)
     end
     local okSet = pcall(function() pk.send = wrapper end)
-    if not okSet or rawget(pk, "send") ~= wrapper then return false, "Net.punch.send tidak bisa dibungkus" end
+    local hooked, hookOld, hookTarget = false, nil, orig
+    -- Game bisa menyimpan referensi send di upvalue (tidak lewat tabel), jadi ganti tabel saja tidak
+    -- cukup. Pasang juga hookfunction pada fungsi aslinya supaya semua pemanggil tertangkap.
+    if type(hookfunction) == "function" and not (isExec and isExec(orig)) then
+        local okH, old = pcall(hookfunction, orig, function(...)
+            return wrapper(...)
+        end)
+        if okH and type(old) == "function" then
+            hooked, hookOld = true, old
+            orig = old -- wrapper memanggil versi asli, bukan versi yang sudah di-hook
+        end
+    end
+    if not hooked and (not okSet or rawget(pk, "send") ~= wrapper) then
+        return false, "Net.punch.send tidak bisa dibungkus"
+    end
+    if hooked then
+        local origRestore = restore
+        restore = function()
+            if hookOld then pcall(hookfunction, hookTarget, hookOld) end
+            origRestore()
+        end
+    end
     Session.LearnActive = true
     Refs.PunchLearned = nil
     local untilT = os.clock() + (seconds or 40)
@@ -11174,6 +11195,30 @@ function Session.diagnose()
     end
     if cands == 0 then add("  kandidat pukul: tidak ada fungsi dengan konstanta vending/crack/punch") end
     add("Pukul hasil tangkap stack: " .. tostring(Session.PunchLearnInfo or "belum dipakai (tombol 'Pelajari Pukul')"))
+    add("Pukul menunggu pukulan manual: " .. tostring(Session.LearnActive == true))
+    pcall(function()
+        if type(Net) == "table" and type(Net.punch) == "table" then
+            local ks = {}
+            for k, v in pairs(Net.punch) do ks[#ks + 1] = tostring(k) .. ":" .. type(v) end
+            table.sort(ks)
+            add("Net.punch: " .. table.concat(ks, ", "))
+        else
+            add("Net.punch: TIDAK ADA (Net=" .. type(Net) .. ")")
+        end
+        local W = Refs.World
+        if type(W) == "table" then
+            local ks = {}
+            for k, v in pairs(W) do
+                local lk = tostring(k):lower()
+                if lk:find("punch", 1, true) or lk:find("break", 1, true) or lk:find("damage", 1, true)
+                    or lk:find("hit", 1, true) or lk:find("crack", 1, true) then
+                    ks[#ks + 1] = tostring(k) .. ":" .. type(v)
+                end
+            end
+            table.sort(ks)
+            add("World (punch/break/hit): " .. (#ks > 0 and table.concat(ks, ", ") or "-"))
+        end
+    end)
     local text = table.concat(out, "\n")
     print(text)
     local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
