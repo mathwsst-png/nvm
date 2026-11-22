@@ -544,11 +544,23 @@ do
         if object then
             Session.InitStep = "memuat " .. object:GetFullName()
             local ok, result = pcall(require, object)
-            if ok and type(result) == "table" then
+            if ok and type(result) == "table" and name == "ItemDB" and not isItemDatabase(result) then
+                -- FIX: export modul ItemDB sekarang berisi tabel mentah (entri berupa angka 1=,2=,3=,
+                -- tanpa name/solid/hits), bukan definisi item. Pakai tabel definisi asli dari runtime.
+                Session.ItemDBDecoy = object:GetFullName()
+                local v, o, r = structuralModule(name, true)
+                if v then
+                    Session.Modules[name] = o and o:GetFullName() or "runtime:" .. name
+                    print("[NVM-X] ItemDB: export modul dilewati (bentuk tidak cocok), memakai " .. Session.Modules[name])
+                    return true, v, o
+                end
+                reason = "export modul ItemDB bukan database item dan tabel aslinya belum ketemu" .. (r and (" (" .. tostring(r) .. ")") or "")
+            elseif ok and type(result) == "table" then
                 Session.Modules[name] = object:GetFullName()
                 return true, result, object
+            else
+                reason = ok and "hasil require bukan tabel" or tostring(result)
             end
-            reason = ok and "hasil require bukan tabel" or tostring(result)
         end
         local message = "[NVM-X] Modul " .. name .. ": " .. (reason or (required and "tidak ditemukan setelah pencarian 30 detik" or "tidak ditemukan"))
         if required then
@@ -561,6 +573,7 @@ do
         warn(message .. " (opsional, lanjut memuat menu)")
         return false, nil
     end
+    Session.isItemDatabase = isItemDatabase
     function Session.findModule(name, parent)
         refreshIndex()
         return findModule(parent or Shared, name)
@@ -2776,12 +2789,16 @@ local function isPunchFn(fn)
     if not getconsts then return false end
     local ok, consts = pcall(getconsts, fn)
     if not ok or type(consts) ~= "table" then return false end
-    local vend, crack, ev, may, arm = false, false, false, false, false
-    local sLower, sFind, sPairs = false, false, false
+    local vend, vendMsg, crack, ev, may, arm = false, false, false, false, false, false
+    local sLower, sFind, sPairs, nConst = false, false, false, 0
     for _, c in pairs(consts) do
+        nConst += 1
         if type(c) == "string" then
             local lc = c:lower()
-            if lc:find("vending", 1, true) then vend = true end
+            if lc:find("vending", 1, true) then
+                vend = true
+                if lc:find("empty", 1, true) or lc:find("first", 1, true) then vendMsg = true end
+            end
             if c == "newCrack" or c == "HarvestProvider" or lc:find("crack", 1, true) then crack = true end
             if lc == "punchevent" or lc == "punch_miss" then ev = true end
             if lc == "maybuild" then may = true end
@@ -2790,8 +2807,10 @@ local function isPunchFn(fn)
         end
     end
     if arm or (sLower and sFind and sPairs) then return false end
-    if vend and crack then return true end
-    if ev and (crack or vend or may) then return true end
+    -- FIX: aturan "vending + crack" saja terlalu longgar (fungsi masuk-world ikut lolos dan salah
+    -- dipakai sebagai fungsi pukul). Kembali ke aturan ketat: wajib pesan vending kosong + crack,
+    -- dan fungsinya kecil. punch_miss TIDAK dipakai (itu fungsi umpan pancing).
+    if vend and vendMsg and crack and nConst <= 60 then return true end
     return false
 end
 
@@ -10997,7 +11016,10 @@ function Session.fingerprintItemDB()
                 local okr, v = pcall(rawget, t, id)
                 if okr and type(v) == "table" then score += 1 end
             end
-            if score > bestScore then best, bestScore = t, score end
+            -- FIX: hanya tabel yang benar-benar definisi item (ada name/solid/hits), bukan tabel angka mentah
+            if score > bestScore and score >= 3 and Session.isItemDatabase and Session.isItemDatabase(t) then
+                best, bestScore = t, score
+            end
         end
     end
     if best and bestScore >= math.max(3, math.floor(#ids * 0.7)) then return best, bestScore .. "/" .. #ids end
@@ -11440,6 +11462,17 @@ task.spawn(function()
             end
             if alive() and not OrigIsDown then
                 warn("[NVM-X] WorldMenu.isDown tetap tidak ketemu: Clear/Farmer/Lahan tidak bisa jalan.")
+            end
+        end)
+    end
+    -- Fungsi pukul tidak ketemu lewat konstanta: tunggu pukulan manual pertama (maks 15 menit)
+    -- dan tangkap fungsinya dari stack. Cukup pukul 1 block sendiri, tanpa menekan tombol apa pun.
+    if not Refs.Punch then
+        task.spawn(function()
+            local ok = Session.learnPunch(900)
+            if ok and alive() then
+                pcall(function() UI.RefInfo:SetDesc(refsText()) end)
+                notify("Pukul", "Fungsi pukul tertangkap dari pukulan manual", 5)
             end
         end)
     end
