@@ -7,7 +7,7 @@ Cara pakai (pilih salah satu):
    ganti `repository = "GANTI-PEMILIK/GANTI-REPO"` dengan `"akunmu/namarepo"`, lalu jalankan:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/AKUNMU/NAMAREPO/refs/heads/main/nvmx"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"))()
 ```
 
 Loader mengecek commit `main` terbaru lalu mengunduh `nvmx-main.lua` dari commit itu.
