@@ -2768,19 +2768,80 @@ end
 
 -- Fungsi pukul game: teks "Empty the Vending Machine first!" + "newCrack"
 -- (game lama: "HarvestProvider")
+-- FIX: signature lama (teks vending + empty/first + crack) tidak cocok lagi setelah update game.
+-- Sekarang toleran: cukup "vending" + "crack" (tanpa wajib empty/first), ATAU konstanta
+-- punchEvent / punch_miss bersama salah satu penanda (crack / vending / mayBuild).
+-- Fungsi gambar tangan (forearm) dan fungsi pengecek signature (lower+find+pairs) ditolak.
 local function isPunchFn(fn)
     if not getconsts then return false end
     local ok, consts = pcall(getconsts, fn)
     if not ok or type(consts) ~= "table" then return false end
-    local hasVend, hasMark = false, false
+    local vend, crack, ev, may, arm = false, false, false, false, false
+    local sLower, sFind, sPairs = false, false, false
     for _, c in pairs(consts) do
         if type(c) == "string" then
             local lc = c:lower()
-            if lc:find("vending", 1, true) and (lc:find("empty", 1, true) or lc:find("first", 1, true)) then hasVend = true
-            elseif c == "newCrack" or c == "HarvestProvider" or lc:find("crack", 1, true) then hasMark = true end
+            if lc:find("vending", 1, true) then vend = true end
+            if c == "newCrack" or c == "HarvestProvider" or lc:find("crack", 1, true) then crack = true end
+            if lc == "punchevent" or lc == "punch_miss" then ev = true end
+            if lc == "maybuild" then may = true end
+            if c == "forearm" then arm = true end
+            if c == "lower" then sLower = true elseif c == "find" then sFind = true elseif c == "pairs" then sPairs = true end
         end
     end
-    return hasVend and hasMark
+    if arm or (sLower and sFind and sPairs) then return false end
+    if vend and crack then return true end
+    if ev and (crack or vend or may) then return true end
+    return false
+end
+
+-- Cadangan tanpa tebak konstanta: pukul 1 block manual, lalu ambil fungsi pemanggil Net.punch.send
+-- dari stack. Pembungkus dilepas begitu fungsi tertangkap (atau waktu habis).
+function Session.learnPunch(seconds)
+    if Session.LearnActive then return false, "masih menunggu pukulan manual" end
+    if type(Net) ~= "table" or type(Net.punch) ~= "table" then return false, "Net.punch tidak ada" end
+    if not (debug and type(debug.info) == "function") then return false, "debug.info tidak ada" end
+    local pk = Net.punch
+    local orig = pk.send
+    if type(orig) ~= "function" then return false, "Net.punch.send bukan fungsi" end
+    local isExec = type(isexecutorclosure) == "function" and isexecutorclosure or nil
+    local wrapper
+    local function restore()
+        if rawget(pk, "send") == wrapper then pcall(function() pk.send = orig end) end
+        Session.LearnActive = false
+    end
+    wrapper = function(...)
+        if Session.LearnActive and not Refs.PunchLearned then
+            for level = 2, 6 do
+                local okf, f = pcall(debug.info, level, "f")
+                if not okf or type(f) ~= "function" then break end
+                local mine = isExec and select(2, pcall(isExec, f)) == true
+                local oka, np = pcall(debug.info, f, "a")
+                if not mine and oka and type(np) == "number" and np >= 2 then
+                    Refs.Punch, Refs.PunchLearned = f, level
+                    local list = {}
+                    for _, c in pairs(getconsts(f)) do
+                        if type(c) == "string" and #c < 40 then list[#list + 1] = c end
+                        if #list >= 30 then break end
+                    end
+                    Session.PunchLearnInfo = ("level %d, param=%d: %s"):format(level, np, table.concat(list, " | "))
+                    print("[NVM-X] Fungsi pukul ditangkap dari stack: " .. Session.PunchLearnInfo)
+                    break
+                end
+            end
+            if Refs.PunchLearned then task.defer(restore) end
+        end
+        return orig(...)
+    end
+    local okSet = pcall(function() pk.send = wrapper end)
+    if not okSet or rawget(pk, "send") ~= wrapper then return false, "Net.punch.send tidak bisa dibungkus" end
+    Session.LearnActive = true
+    Refs.PunchLearned = nil
+    local untilT = os.clock() + (seconds or 40)
+    while alive() and Session.LearnActive and os.clock() < untilT do task.wait(0.2) end
+    restore()
+    if Refs.PunchLearned then return true, Session.PunchLearnInfo end
+    return false, "tidak ada pukulan manual dalam " .. tostring(seconds or 40) .. " detik"
 end
 
 -- Fungsi game yang menggambar tangan karakter saat memukul / memasang
@@ -11053,13 +11114,20 @@ function Session.diagnose()
             for _, f in pairs(objs) do
                 visited += 1
                 if visited % 3000 == 0 then task.wait() end
-                if type(f) == "function" and cands < 8 then
+                -- FIX: lewati closure executor (diagnosa / script ini sendiri), batas 30 kandidat
+                local mine = false
+                if type(f) == "function" and type(isexecutorclosure) == "function" then
+                    local oke, yes = pcall(isexecutorclosure, f)
+                    mine = oke and yes == true
+                end
+                if type(f) == "function" and cands < 30 and not mine then
                     local consts = getconsts(f)
                     local hit = false
                     for _, c in pairs(consts) do
                         if type(c) == "string" then
                             local lc = c:lower()
-                            if lc:find("vending", 1, true) or lc:find("crack", 1, true) or lc:find("harvestprovider", 1, true) then hit = true break end
+                            if lc:find("vending", 1, true) or lc:find("crack", 1, true) or lc:find("harvestprovider", 1, true)
+                                or lc:find("punch", 1, true) or lc == "maybuild" then hit = true break end
                         end
                     end
                     if hit then
@@ -11074,13 +11142,16 @@ function Session.diagnose()
                             local oks, sv = pcall(debug.info, f, "s")
                             if oks then src2 = tostring(sv) end
                         end
-                        add(("  kandidat pukul #%d [%s]: %s"):format(cands, src2, table.concat(list, " | ")))
+                        local okp, passes = pcall(isPunchFn, f)
+                        add(("  kandidat pukul #%d%s [%s]: %s"):format(cands, (okp and passes) and " (LOLOS isPunchFn)" or "",
+                            src2, table.concat(list, " | ")))
                     end
                 end
             end
         end
     end
-    if cands == 0 then add("  kandidat pukul: tidak ada fungsi dengan konstanta vending/crack") end
+    if cands == 0 then add("  kandidat pukul: tidak ada fungsi dengan konstanta vending/crack/punch") end
+    add("Pukul hasil tangkap stack: " .. tostring(Session.PunchLearnInfo or "belum dipakai (tombol 'Pelajari Pukul')"))
     local text = table.concat(out, "\n")
     print(text)
     local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
@@ -11135,6 +11206,21 @@ safe(function()
             task.spawn(function()
                 local ok, res = pcall(Session.diagnose)
                 notify("Diagnosa", ok and "Selesai: sudah disalin ke clipboard & dicetak di console (F9)" or tostring(res), 6)
+            end)
+        end,
+    })
+end)
+
+safe(function()
+    Box.ConnMain:Button({
+        Title = "Pelajari Pukul (pukul 1 block manual)",
+        Desc = "Dipakai kalau 'Pukul: TIDAK'. Tekan, lalu pukul 1 block sendiri dalam 40 detik; fungsi pukul ditangkap otomatis",
+        Callback = function()
+            task.spawn(function()
+                notify("Pelajari Pukul", "Sekarang pukul 1 block secara manual (40 detik)", 5)
+                local ok, res = Session.learnPunch(40)
+                pcall(function() UI.RefInfo:SetDesc(refsText()) end)
+                notify("Pelajari Pukul", ok and "Fungsi pukul tertangkap. Auto Farm / Clear siap" or tostring(res), 6)
             end)
         end,
     })
