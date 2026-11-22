@@ -2829,7 +2829,65 @@ function Session.learnPunch(seconds)
         if rawget(pk, "send") == wrapper then pcall(function() pk.send = orig end) end
         Session.LearnActive = false
     end
+    -- Bentuk paket pukulan asli (dari pukulan manual): dipakai ulang dengan x,y lain.
+    -- Ini persis paket yang dikirim klien game saat kamu memukul, jadi tidak perlu menebak
+    -- fungsi internal game yang namanya sudah diacak.
+    local function buildSynth(args)
+        local a1 = args[1]
+        if type(a1) == "table" then
+            local kx, ky
+            for _, p in ipairs({ { "x", "y" }, { "tx", "ty" }, { "X", "Y" }, { "col", "row" } }) do
+                if type(a1[p[1]]) == "number" and type(a1[p[2]]) == "number" then kx, ky = p[1], p[2] break end
+            end
+            if not kx then return nil end
+            local fx, fy = a1[kx] % 1, a1[ky] % 1
+            return function(x, y)
+                local p = table.clone(a1)
+                p[kx], p[ky] = x + fx, y + fy
+                return Net.punch.send(p, table.unpack(args, 2, args.n))
+            end, ("tabel {%s,%s}"):format(kx, ky)
+        end
+        local ix, iy
+        for i = 1, args.n do
+            if type(args[i]) == "number" then
+                if not ix then ix = i elseif not iy then iy = i break end
+            end
+        end
+        if not iy then return nil end
+        local fx, fy = args[ix] % 1, args[iy] % 1
+        return function(x, y)
+            local p = table.pack(table.unpack(args, 1, args.n))
+            p[ix], p[iy] = x + fx, y + fy
+            return Net.punch.send(table.unpack(p, 1, p.n))
+        end, ("posisi arg %d,%d"):format(ix, iy)
+    end
     wrapper = function(...)
+        if Session.LearnActive then
+            Session.PunchSendCalls = (Session.PunchSendCalls or 0) + 1
+        end
+        if Session.LearnActive and not Session.PunchSynth then
+            local args = table.pack(...)
+            local okB, synth, how = pcall(buildSynth, args)
+            if okB and synth then
+                Session.PunchSynth, Session.PunchSynthInfo = synth, how
+                local parts = {}
+                for i = 1, args.n do
+                    local v = args[i]
+                    if type(v) == "table" then
+                        local ks = {}
+                        for k, vv in pairs(v) do ks[#ks + 1] = tostring(k) .. "=" .. tostring(vv) end
+                        table.sort(ks)
+                        v = "{" .. table.concat(ks, ",") .. "}"
+                    end
+                    parts[#parts + 1] = tostring(v)
+                end
+                Session.PunchSendSample = table.concat(parts, " ; ")
+                Refs.Punch, Refs.PunchLearned = synth, "net"
+                Session.PunchLearnInfo = "paket Net.punch.send (" .. how .. "): " .. Session.PunchSendSample
+                print("[NVM-X] Pukul ditangkap dari paket pukulan manual: " .. Session.PunchLearnInfo)
+                task.defer(restore)
+            end
+        end
         if Session.LearnActive and not Refs.PunchLearned then
             for level = 2, 6 do
                 local okf, f = pcall(debug.info, level, "f")
@@ -2877,6 +2935,7 @@ function Session.learnPunch(seconds)
     end
     Session.LearnActive = true
     Refs.PunchLearned = nil
+    Session.PunchSynth, Session.PunchSendCalls = nil, 0
     local untilT = os.clock() + (seconds or 40)
     while alive() and Session.LearnActive and os.clock() < untilT do task.wait(0.2) end
     restore()
@@ -11195,7 +11254,8 @@ function Session.diagnose()
     end
     if cands == 0 then add("  kandidat pukul: tidak ada fungsi dengan konstanta vending/crack/punch") end
     add("Pukul hasil tangkap stack: " .. tostring(Session.PunchLearnInfo or "belum dipakai (tombol 'Pelajari Pukul')"))
-    add("Pukul menunggu pukulan manual: " .. tostring(Session.LearnActive == true))
+    add("Pukul menunggu pukulan manual: " .. tostring(Session.LearnActive == true)
+        .. " | Net.punch.send terpanggil: " .. tostring(Session.PunchSendCalls or 0) .. "x")
     pcall(function()
         if type(Net) == "table" and type(Net.punch) == "table" then
             local ks = {}
