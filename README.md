@@ -1,20 +1,7 @@
-# NVM-X
-
-Cara pakai (pilih salah satu):
-
-1. **Langsung**: salin isi `nvmx-main.lua` ke executor, lalu execute.
-2. **Lewat loader**: upload semua file ke repository GitHub kamu (branch `main`), buka file `nvmx`,
-   ganti `repository = "GANTI-PEMILIK/GANTI-REPO"` dengan `"akunmu/namarepo"`, lalu jalankan:
-
+n4th
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/mathwsst-png/testing1/main/n4th-main.lua"))()
 ```
-
-Loader mengecek commit `main` terbaru lalu mengunduh `nvmx-main.lua` dari commit itu.
-
-- Tekan **Insert** untuk menampilkan / menyembunyikan menu; tombol kecil **NVM-X** muncul saat menu disembunyikan.
-- `nvmx-diagnose.lua` dan `nvmx-world-source.lua` hanya membaca data dan menyalin laporan diagnosis.
-- Menu memakai UI NVM-X buatan sendiri (tanpa unduhan WindUI).
-- Data konfigurasi disimpan di folder `NVMX/` pada workspace executor.
-
-Fitur yang dihapus: Auto Drop, Pabrik, Titik Drop, dan notifikasi Discord.
+`n4th` is the stable loader. Every execution asks the public GitHub API for the current `main` commit, then downloads `n4th-main.lua` from that immutable commit URL. This avoids stale branch contents. A failed update check reports an error instead of silently running old code.
+Publish main-script changes to `n4th-main.lua` on branch `main`. Updates apply when executed again; an already running session does not reload itself.
+`n4th-diagnose.lua` prints read-only inventory and action-reference diagnostics and copies the report if the executor supports the clipboard. It performs no gameplay actions.
