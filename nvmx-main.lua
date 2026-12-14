@@ -6031,6 +6031,18 @@ end
 -- Seed ditanam di tile kosong yang di bawahnya ada block.
 local function findTreeRefs()
     Refs.Trees, Refs.TreeMode, Refs.TreeP = nil, nil, nil
+    -- 0) tabel pohon langsung di World (game memakai world.trees). Baru bisa dikenali setelah ada pohon tertanam.
+    do
+        local w0 = Refs.World
+        local cand = w0 and rawget(w0, "trees")
+        if type(cand) == "table" then
+            local okT, mode, pk = pcall(Auto.treeShape, cand)
+            if okT and mode then
+                Refs.Trees, Refs.TreeMode, Refs.TreeP = cand, mode, pk
+                return true
+            end
+        end
+    end
     -- 1) cara utama (game v1159+): ikuti fungsi World.tileChanged -> fungsi simpan pohon.
     --    Tetap jalan walau world belum punya pohon (tabel kosong).
     local okS, foundS = pcall(function() return Auto.findTreesStruct and Auto.findTreesStruct() end)
@@ -8750,6 +8762,10 @@ local function pabrikStep(o)
 
     -- 2) TUNGGU: tunggu pohon siap. Tidak ada pohon tumbuh sama sekali: tanam / break untuk dapat seed.
     if o.phase == "tunggu" then
+        if not Refs.Trees and os.clock() - (o.treeScanAt or 0) > 2 then
+            o.treeScanAt = os.clock()
+            pcall(findTreeRefs)
+        end
         local n, nxt = readyTreeCount(o.whole)
         if n > 0 and os.clock() - (o.harvestIdleAt or 0) > 5 then
             o.phase = "panen"
@@ -8863,7 +8879,10 @@ local function pabrikLoop(runId)
         if r ~= "idle" then o.stuckAt = nil end
         if r == "idle" then
             local seeds, blocks = invCount(o.seed), invCount(o.block)
-            if not nextReady and (nReady or 0) == 0 and seeds <= 0 and blocks <= 0 then
+            if not Refs.Trees then
+                -- data pohon belum terbaca: JANGAN berhenti, cari terus (baru ada setelah seed tertanam)
+                pcall(findTreeRefs)
+            elseif not nextReady and (nReady or 0) == 0 and seeds <= 0 and blocks <= 0 then
                 if Pabrik.stop then Pabrik.stop("Seed & block habis, tidak ada pohon tumbuh") end
                 break
             end
@@ -8879,6 +8898,8 @@ local function pabrikLoop(runId)
             end
             if seeds >= CAP - 20 and not (Pabrik.Drop and Pabrik.pointSet()) then
                 Pabrik.Status = ("Seed hampir penuh (%d): atur titik drop & nyalakan Auto drop seed"):format(seeds)
+            elseif not Refs.Trees then
+                Pabrik.Status = "Data pohon belum terbaca, mencari terus (jalankan Diagnosa kalau tetap begini)"
             elseif (nReady or 0) > 0 then
                 Pabrik.Status = nReady .. " pohon siap belum terjangkau, dicoba lagi"
             elseif nextReady then
@@ -13963,6 +13984,7 @@ do (function()
                     or "belum diatur", countKeys(Pabrik.Tiles)),
                 ("Drop   : %s | sisakan seed %d, block %d | seed drop saat >= %d"):format(Pabrik.Drop and dropAt or "mati", Pabrik.Keep, Pabrik.KeepBlock or 0, Pabrik.DropAt),
                 ("Hasil  : panen %d | tanam %d | di-drop %d"):format(Pabrik.Harvested, Pabrik.Planted, Pabrik.Dropped),
+                "Pohon  : " .. (Refs.Trees and "terbaca" or "BELUM terbaca"),
                 "Aksi   : " .. Pabrik.Status,
             }, "\n")
             if UI.PabrikStatus and txt ~= Pabrik.Shown then
@@ -13995,7 +14017,7 @@ local Rejoin = {
     World = true,       -- masuk lagi kalau terlempar dari world
     Server = true,      -- rejoin kalau disconnect dari server
     DelaySec = 5,
-    ScriptUrl = "https://raw.githubusercontent.com/ZennJxD/n4th/refs/heads/main/n4th",
+    ScriptUrl = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua",
     Keep = false,       -- selalu kembali ke world tujuan kalau berada di luar world
     Target = "",        -- world tujuan (kosong = world terakhir)
     LastWorld = "",     -- world terakhir yang dimasuki
@@ -14527,6 +14549,25 @@ function Session.diagnose()
     add("ItemDB hilang saat start: " .. tostring(Session.ItemDBMissing == true))
     add("Validasi sumber ItemDB: " .. tostring(Session.isRealItemDB and Session.isRealItemDB(Session.ItemDBSource) or false))
     add("Referensi: " .. refsText())
+    do
+        local w0, parts = Refs.World, {}
+        if type(w0) == "table" then
+            for k, v in pairs(w0) do
+                if type(v) == "table" then
+                    local n, fk = 0, nil
+                    for kk in pairs(v) do
+                        n += 1
+                        if fk == nil then fk = kk end
+                        if n >= 50 then break end
+                    end
+                    parts[#parts + 1] = tostring(k) .. "(n=" .. n .. (fk ~= nil and (", key " .. type(fk)) or "") .. ")"
+                end
+            end
+            table.sort(parts)
+        end
+        add("World tabel: " .. table.concat(parts, ", "))
+        add("Refs.Trees: " .. tostring(Refs.Trees ~= nil) .. " mode=" .. tostring(Refs.TreeMode) .. " p=" .. tostring(Refs.TreeP))
+    end
     add("OrigIsDown: " .. type(OrigIsDown) .. " | MenuModule: " .. type(MenuModule) .. " | Refs.Menu: " .. type(Refs.Menu))
     pcall(Session.bindIsDown)
     for _, l in ipairs(Session.IsDownLog or {}) do add("  isDown: " .. l) end
