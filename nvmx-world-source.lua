@@ -9,7 +9,7 @@ local function emit(value)
     output[#output + 1], size = text, size + #text + 1
 end
 local globals = (getgenv and getgenv()) or _G
-local refs = globals.__NVMX and globals.__NVMX.References or {}
+local refs = globals.__n4thOpus and globals.__n4thOpus.References or {}
 local constants = (debug and debug.getconstants) or getconstants
 local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
 local replicated = game:GetService("ReplicatedStorage")
@@ -17,7 +17,7 @@ local player = game:GetService("Players").LocalPlayer
 local gui = player and player:FindFirstChild("PlayerGui")
 local playerScripts = player and player:FindFirstChild("PlayerScripts")
 local shared = replicated:FindFirstChild("Shared")
-emit("NVM-X world API/source v2 | Place=" .. tostring(game.PlaceId) .. " | Version=" .. tostring(game.PlaceVersion))
+emit("n4th world API/source v2 | Place=" .. tostring(game.PlaceId) .. " | Version=" .. tostring(game.PlaceVersion))
 emit("Queue=" .. type(queue) .. " | decompile=" .. type(decompile) .. " | constants=" .. type(constants))
 
 local function keys(value)
@@ -144,7 +144,7 @@ local terms = { "worldsanswer", "openpicker", "worldpicker", "worldlist", "world
 for index, entry in ipairs(candidates) do
     if index > 12 or size >= budget then break end
     local object, label = entry.object, entry.object:GetFullName()
-    print("[NVM-X source v2] Membaca " .. label)
+    print("[n4th source v2] Membaca " .. label)
     if type(decompile) ~= "function" then emit("decompile unavailable") break end
     local ok, source = pcall(decompile, object)
     if ok and type(source) == "string" then
@@ -186,8 +186,8 @@ for index, entry in ipairs(candidates) do
     task.wait()
 end
 local report = table.concat(output, "\n")
-if type(writefile) == "function" then pcall(writefile, "nvmx-world-source-report.txt", report) end
+if type(writefile) == "function" then pcall(writefile, "n4th-world-source-report.txt", report) end
 local copied = type(setclipboard) == "function" and pcall(setclipboard, report)
-if copied then print("[NVM-X] Source v2 sudah disalin (" .. #report .. " karakter). Paste ke chat ini.")
+if copied then print("[n4th] Source v2 sudah disalin (" .. #report .. " karakter). Paste ke chat ini.")
 else print(report) end
 return report
