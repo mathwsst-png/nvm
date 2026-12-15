@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.1.0"
+-- N4TH_VERSION = "1.2.0"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -10,7 +10,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.1.0"
+local N4TH_VERSION = "1.2.0"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -1360,91 +1360,240 @@ local function plantStep(s, id)
     if planted == 0 then task.wait(0.5) end
 end
 
--- Panen berurutan di baris karakter. Pohon hanya dipukul bila waktu server
--- sudah melewati waktu tanam + durasi grow dari ItemDB.
-local function harvestSweep(s)
+-- Boleh panen di sini? (cek izin area)
+local function canWorkAt(x, y)
+    local w = Refs.World
+    local ok, res = pcall(function()
+        if w.areas and type(w.areas.mayBuild) == "function" and not w.areas.mayBuild(w.lock, x, y) then
+            return false
+        end
+        if type(w.builderOk) == "function" and not w.builderOk(x, y, false) then
+            return false
+        end
+        return true
+    end)
+    return (not ok) or res
+end
+
+local HSkip = {}   -- [y*W+x] = waktu habis (pohon yang dilewati sementara)
+local HTries = {}  -- [y*W+x] = berapa kali lewat tanpa berhasil dipanen
+local HRow = { y = nil }
+
+-- Pindai SELURUH world mencari pohon yang sudah siap panen
+-- (waktu server >= waktu tanam + durasi grow dari ItemDB).
+-- Pilih baris yang sedang dikerjakan dulu, kalau tidak ada: baris terdekat dengan karakter.
+-- Hasil: y baris, daftar pohon (urut kiri -> kanan), detik sampai pohon berikutnya matang.
+local function harvestScan(px, py, startI)
+    local w = Refs.World
+    local W, H = w.w, w.h
+    local now = os.clock()
+    local st = workspace:GetServerTimeNow()
+    local filter = reachFilter(startI)
+    local rows, nextReady, scanned = {}, nil, 0
+    for y = 0, H - 1 do
+        local frow = w.fg[y]
+        if frow then
+            for x = 0, W - 1 do
+                local id = frow[x]
+                if id and id ~= 0 then
+                    local item = ItemDB[id]
+                    if type(item) == "table" and item.kind == "seed" then
+                        local entry = treeEntry(x, y)
+                        if entry and type(entry.p) == "number" then
+                            local readyAt = entry.p + (item.grow or 0)
+                            if st >= readyAt then
+                                local idx = y * W + x
+                                local sk = HSkip[idx]
+                                if (not sk or sk < now) and (not filter or reachNear(filter, x, y, W)) then
+                                    local r = rows[y]
+                                    if not r then r = {} rows[y] = r end
+                                    r[#r + 1] = { x = x, y = y, idx = idx, id = id }
+                                end
+                            elseif not nextReady or readyAt - st < nextReady then
+                                nextReady = readyAt - st
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        scanned = scanned + W
+        if scanned >= 6000 then
+            scanned = 0
+            task.wait()
+            if not live() then return nil, nil, nextReady end
+        end
+    end
+    local order = {}
+    for y in pairs(rows) do order[#order + 1] = y end
+    local lock = HRow.y
+    local function rowKey(y) return (y == lock) and -1 or abs(y - py) end
+    table.sort(order, function(a, b)
+        local ka, kb = rowKey(a), rowKey(b)
+        if ka ~= kb then return ka < kb end
+        return a < b
+    end)
+    for _, y in ipairs(order) do
+        local list = rows[y]
+        table.sort(list, function(a, b) return a.x < b.x end)
+        local ok = {}
+        for _, t in ipairs(list) do
+            if canWorkAt(t.x, t.y) then
+                ok[#ok + 1] = t
+            else
+                HSkip[t.idx] = now + 120
+            end
+        end
+        if #ok > 0 then
+            HRow.y = y
+            return y, ok, nextReady
+        end
+    end
+    HRow.y = nil
+    return nil, nil, nextReady
+end
+
+-- Satu putaran panen: scan world -> pilih baris -> jalan (A*) ke pohon siap -> pukul yang terjangkau.
+-- Hasil: "work" | "idle" (tidak ada pohon siap) | "wait"
+local function harvestStep(s)
     if not Refs.Trees and not findTreeRefs() then
         P.Status = "Data pohon belum terbaca; harvest ditahan"
         task.wait(2)
-        return
+        return "wait"
     end
     if not Refs.Punch then
         P.Status = "Fungsi pukul belum terbaca; harvest ditahan"
         task.wait(2)
-        return
+        return "wait"
     end
     local w = Refs.World
-    local y, sx = floor(s.y - 0.475), floor(s.x)
-    local lo, hi = sx, sx
-    while standable(lo - 1, y) do lo = lo - 1 end
-    while standable(hi + 1, y) do hi = hi + 1 end
-    local now = workspace:GetServerTimeNow()
-    local list, nextReady = {}, nil
-    for x = lo, hi do
-        local id = fgIdAt(x, y)
-        local item = ItemDB[id]
-        if id ~= 0 and type(item) == "table" and item.kind == "seed" then
-            local entry = treeEntry(x, y)
-            if entry and type(entry.p) == "number" then
-                local readyAt = entry.p + (item.grow or 0)
-                if now >= readyAt then list[#list+1] = {x=x,y=y,id=id,key=x..","..y}
-                elseif not nextReady or readyAt < nextReady then nextReady = readyAt end
-            end
-        end
-    end
-    table.sort(list, function(a,b) return a.x < b.x end)
-    if #list == 0 then
+    local W = w.w
+    local px, py = floor(s.x), floor(s.y - 0.475)
+    local sx0, sy0 = startNode(s)
+    P.Status = "Mencari pohon siap panen di seluruh world..."
+    local rowY, list, nextReady = harvestScan(px, py, sy0 * W + sx0)
+    if not live() then return "wait" end
+    if not rowY then
         if nextReady then
-            P.Status = ("Menunggu pohon matang (%ds)"):format(max(0, math.ceil(nextReady-now)))
+            P.Status = ("Menunggu pohon matang (%ds)"):format(max(0, math.ceil(nextReady)))
         else
-            P.Status = "Menunggu data pohon / pohon di baris ini"
+            P.Status = "Tidak ada pohon siap panen / data pohon kosong"
         end
-        task.wait(2)
-        return
+        task.wait(1)
+        return "idle"
     end
-    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia" task.wait(1) return end
-    local R, done = reach(), {}
-    local active = true
+    if not hookInput() then
+        P.Status = "WorldMenu.isDown tidak tersedia"
+        task.wait(1)
+        return "wait"
+    end
+
+    -- urutan kunjungan: dari ujung terdekat menuju ujung satunya
+    local order = list
+    if #list > 1 and abs(px - list[#list].x) < abs(px - list[1].x) then
+        order = {}
+        for i = #list, 1, -1 do order[#order + 1] = list[i] end
+    end
+
+    -- pemanen berjalan paralel dengan gerakan: tiap pohon yang masuk jangkauan langsung dipukul
+    local R = reach()
+    local per = max(P.Config.HarvestMs or 350, 180) / 1000
+    local active, done = true, {}
     task.spawn(function()
         while active and live() do
             local cur = playerState()
             if cur and not cur.dead then
                 local target, dist
                 for _, t in ipairs(list) do
-                    if not done[t.key] and fgIdAt(t.x,t.y) == t.id and stateReaches(cur,t.x,t.y,R) then
-                        local d = abs(t.x + 0.5-cur.x)
-                        if not dist or d < dist then target,dist=t,d end
+                    if not done[t.idx] and fgIdAt(t.x, t.y) == t.id and stateReaches(cur, t.x, t.y, R) then
+                        local d = abs(t.x + 0.5 - cur.x)
+                        if not dist or d < dist then target, dist = t, d end
                     end
                 end
                 if target then
-                    done[target.key] = true
-                    local before = fgIdAt(target.x,target.y)
+                    done[target.idx] = true
+                    local before = fgIdAt(target.x, target.y)
                     local ok = pcall(Refs.Punch, target.x, target.y, nil, nil)
                     if ok then
-                        local deadline = os.clock()+1.2
-                        repeat task.wait(0.05) until not live() or fgIdAt(target.x,target.y) ~= before or os.clock() >= deadline
-                        if fgIdAt(target.x,target.y) ~= before then
+                        local deadline = os.clock() + 1.2
+                        repeat task.wait(0.05) until not live() or fgIdAt(target.x, target.y) ~= before or os.clock() >= deadline
+                        if fgIdAt(target.x, target.y) ~= before then
                             P.Harvested = P.Harvested + 1
-                            P.Status = ("Panen %s (%d,%d)"):format(itemName(target.id),target.x,target.y)
+                            P.Status = ("Panen %s (%d,%d)"):format(itemName(target.id), target.x, target.y)
                         else
-                            P.Status = ("Pohon belum berhasil dipanen (%d,%d)"):format(target.x,target.y)
+                            P.Status = ("Pohon belum berhasil dipanen (%d,%d)"):format(target.x, target.y)
                         end
                     end
-                    task.wait(max(P.Config.HarvestMs or 350, 180)/1000)
-                else task.wait() end
-            else task.wait(0.05) end
+                    task.wait(per)
+                else
+                    task.wait()
+                end
+            else
+                task.wait(0.05)
+            end
         end
     end)
-    local near, far = lo, hi
-    if abs(sx-hi) < abs(sx-lo) then near,far=hi,lo end
-    P.Status = ("Panen baris y %d: %d pohon"):format(y,#list)
-    Input.active = true
-    for _, tx in ipairs({near,far}) do
-        if not live() then break end
-        if not walkTo(tx+0.5,y,function() return live() end) then break end
+
+    local function cond() return live() end
+    local function pendingInReach(cur)
+        local n = 0
+        for _, t in ipairs(list) do
+            if not done[t.idx] and fgIdAt(t.x, t.y) == t.id and stateReaches(cur, t.x, t.y, R) then n = n + 1 end
+        end
+        return n
     end
-    releaseInput(); Input.active=false
-    task.wait(0.25); active=false
+
+    P.Status = ("Panen baris y %d: %d pohon siap (x %d..%d)"):format(rowY, #list, list[1].x, list[#list].x)
+    MoveCond = cond
+    Input.active = true
+    local fails = 0
+    for _, t in ipairs(order) do
+        if not cond() then break end
+        if not done[t.idx] and fgIdAt(t.x, t.y) == t.id then
+            local cur = playerState()
+            if not cur or cur.dead then break end
+            if stateReaches(cur, t.x, t.y, R) then
+                -- sudah terjangkau: biarkan pemanen menyelesaikan, jangan lari meninggalkannya
+                local lim = (per + 0.4) * (pendingInReach(cur) + 1) + 0.3
+                local t0 = os.clock()
+                while cond() and not done[t.idx] and fgIdAt(t.x, t.y) == t.id and os.clock() - t0 < lim do
+                    task.wait()
+                end
+            else
+                -- di luar jangkauan (segmen lain / baris lain): cari jalan A* ke pohon itu
+                P.Status = ("Menuju pohon siap panen (%d,%d)"):format(t.x, t.y)
+                if not travelTo(t.x, t.y) then
+                    HSkip[t.idx] = os.clock() + 60
+                    fails = fails + 1
+                    if fails >= 3 then break end
+                end
+            end
+        end
+    end
+    MoveCond = live
+    releaseInput()
+    Input.active = false
+    task.wait(per + 0.3) -- pohon terakhir sempat dipukul
+    active = false
+
+    -- pohon yang tetap berdiri ditandai, setelah 4 kali gagal dilewati 60 detik
+    local got = 0
+    for _, t in ipairs(list) do
+        if fgIdAt(t.x, t.y) ~= t.id then
+            HTries[t.idx] = nil
+            got = got + 1
+        else
+            local n = (HTries[t.idx] or 0) + 1
+            if n >= 4 then
+                HSkip[t.idx] = os.clock() + 60
+                HTries[t.idx] = nil
+            else
+                HTries[t.idx] = n
+            end
+        end
+    end
+    if got == 0 then task.wait(0.5) end
+    return "work"
 end
 
 local function step()
@@ -1469,7 +1618,9 @@ local function step()
                 table.clear(Skip)
                 table.clear(Tries)
                 table.clear(BadEdge)
-                Row.y, Reach = nil, nil
+                table.clear(HSkip)
+                table.clear(HTries)
+                Row.y, HRow.y, Reach = nil, nil, nil
                 -- Beri waktu inventory/backpack terisi setelah spawn.
                 task.wait(1.5)
                 local stable = 0
@@ -1498,7 +1649,12 @@ local function step()
     end
     if P.Phase == "HARVEST" then
         if not s.grounded then task.wait(0.1) return end
-        harvestSweep(s)
+        local r = harvestStep(s)
+        -- tidak ada lagi pohon siap, dan seed sudah ada di inventori (hasil panen): lanjut tanam
+        if r == "idle" and pickSeed() then
+            P.Phase, emptyDone = "PLANT", false
+            P.Status = "Panen selesai, seed tersedia; lanjut tanam"
+        end
         return
     end
 end
