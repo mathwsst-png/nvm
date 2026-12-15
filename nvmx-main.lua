@@ -1,15 +1,16 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.0.1"
+-- N4TH_VERSION = "1.1.0"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
---   * Lari menyusuri 1 baris (tombol buatan lewat WorldMenu.isDown) dan tanam SAMBIL berjalan,
---     hanya di atas Dirt / Wooden Platform (bisa diatur), seed bisa dipilih lewat tombol di panel
---   * Belum ada pindah baris (A*), itu tahap berikutnya
+--   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
+--   * Penanam paralel: tile yang masuk jangkauan langsung ditanam SAMBIL berjalan (tombol buatan WorldMenu.isDown)
+--   * A* + followPath (port dari n4th-main.lua): pindah segmen / pindah baris otomatis, tidak berhenti
+--     hanya karena segmen tempat berdiri sudah penuh; hanya di atas Dirt / Wooden Platform (bisa diatur)
 --   * Seed habis -> respawn lewat handler tombol Respawn (tanpa klik menu), lalu lanjut tanam
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.0.1"
+local N4TH_VERSION = "1.1.0"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -357,8 +358,26 @@ local function solidAt(x, y)
     local w = Refs.World
     if x < 0 or x >= w.w or y >= w.h then return true end
     if y < 0 then return false end
-    local it = ItemDB[fgIdAt(x, y)]
-    return type(it) == "table" and it.solid == true
+    local id = fgIdAt(x, y)
+    if id == 0 then return false end
+    local it = ItemDB[id]
+    if type(it) ~= "table" then return false end
+    if it.combiner then
+        local ok, shut = pcall(w.combinerShut, x, y)
+        return (not ok) or (shut and true or false)
+    end
+    if it.vip then
+        local ok, may = pcall(w.vipMay, x, y)
+        return not (ok and may)
+    end
+    if it.entrance then
+        local sw = w.switches and w.switches[y * w.w + x]
+        if it.gate then return not (sw and sw.off == true) end
+        if sw and sw.public then return false end
+        local ok, may = pcall(function() return w.areas.mayBuild(w.lock, x, y) end)
+        return not (ok and may)
+    end
+    return it.solid == true
 end
 
 -- tanah yang boleh dipakai (dikenali dari nama item): Dirt/Grass dan/atau Wooden Platform
@@ -623,54 +642,635 @@ local function walkTo(cx, y, cond)
     return false
 end
 
+local function live() return alive() and P.Running end
+
+---------------------------------------------------------------------
+-- PATHFINDING A* + GERAK ANTAR-TILE
+-- Port dari n4th-main.lua: astar() + followPath() + execWalk/Fall/Jump/Gap/Stair
+-- (tanpa block pijakan: hanya jalan, jatuh, lompat, lompati lubang, tangga lahan)
+---------------------------------------------------------------------
+local BadEdge = {}        -- [kunci langkah] = waktu habis (langkah yang gagal dihindari sementara)
+local MoveCond = live     -- syarat gerak: false -> A* dan followPath berhenti
+local Reach = nil         -- cache area yang bisa dijangkau dari posisi sekarang
+local MAX_EXPAND = 8000
+
+local function moveOk() return MoveCond() end
+
+local function platformAt(x, y)
+    local it = ItemDB[fgIdAt(x, y)]
+    return type(it) == "table" and it.platform and true or false
+end
+
+local function openAt(x, y)
+    return not solidAt(x, y) and not hazardAt(x, y)
+end
+
+-- ada pijakan aman di bawah tile ini?
+local function realSupport(x, y)
+    if hazardAt(x, y + 1) then return false end
+    return solidAt(x, y + 1) or platformAt(x, y + 1)
+end
+
+-- tile tempat karakter berdiri (utamakan tile yang punya pijakan)
+local function startNode(s)
+    local ny = floor(s.y - 0.475)
+    local nx = floor(s.x)
+    if realSupport(nx, ny) then return nx, ny end
+    local a, b = floor(s.x - 0.3), floor(s.x + 0.3 - 0.0001)
+    for _, c in ipairs({ a, b }) do
+        if c ~= nx and realSupport(c, ny) then return c, ny end
+    end
+    return nx, ny
+end
+
+local function heapPush(hf, hi, n, f, i)
+    n = n + 1
+    local k = n
+    while k > 1 do
+        local p = floor(k / 2)
+        if hf[p] <= f then break end
+        hf[k], hi[k] = hf[p], hi[p]
+        k = p
+    end
+    hf[k], hi[k] = f, i
+    return n
+end
+
+local function heapPop(hf, hi, n)
+    local top = hi[1]
+    local lf, li = hf[n], hi[n]
+    hf[n], hi[n] = nil, nil
+    n = n - 1
+    if n > 0 then
+        local k = 1
+        while true do
+            local c = k * 2
+            if c > n then break end
+            if c < n and hf[c + 1] < hf[c] then c = c + 1 end
+            if lf <= hf[c] then break end
+            hf[k], hi[k] = hf[c], hi[c]
+            k = c
+        end
+        hf[k], hi[k] = lf, li
+    end
+    return top, n
+end
+
+local function reachOffsets(R)
+    return floor(R), math.ceil(-R + 0.025), floor(R + 0.025)
+end
+
+-- Cari jalan termurah ke tile yang masuk "goals" (set indeks y*W+x).
+-- Hasil: path | nil, exhausted (seluruh area sudah diperiksa, tidak ada jalan), closed
+local function astar(sx, sy, goals, gx, gy, R)
+    local w = Refs.World
+    if not w then return nil, false, {} end
+    local W, H = w.w, w.h
+    local grid, worldName = w.fg, w.name
+    local WH = W * H
+    local dxm, dyLo, dyHi = reachOffsets(R)
+    local oC, sC = {}, {}
+
+    local function open(x, y)
+        if x < 0 or x >= W or y >= H then return false end
+        if y < 0 then return true end
+        local i = y * W + x
+        local v = oC[i]
+        if v == nil then
+            v = openAt(x, y)
+            oC[i] = v
+        end
+        return v
+    end
+
+    local function sup(x, y)
+        if x < 0 or x >= W or y < 0 or y >= H then return false end
+        local i = y * W + x
+        local v = sC[i]
+        if v == nil then
+            v = realSupport(x, y)
+            sC[i] = v
+        end
+        return v
+    end
+
+    local function h(x, y)
+        local dx = abs(gx - x) - R
+        local dyRaw = gy - y
+        local dy = abs(dyRaw) - R
+        local vw = (dyRaw < 0) and 1.5 or 0.5
+        return (dx > 0 and dx or 0) + vw * (dy > 0 and dy or 0)
+    end
+
+    local function isGoal(nx, ny)
+        for ty = ny + dyLo, ny + dyHi do
+            if ty >= 0 and ty < H then
+                local base = ty * W
+                for tx = nx - dxm, nx + dxm do
+                    if tx >= 0 and tx < W and goals[base + tx] and not (tx == nx and ty == ny + 1) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    local ex, ey, ek, ec = {}, {}, {}, {}
+    local n = 0
+    local function add(x, y, kind, cost)
+        n = n + 1
+        ex[n], ey[n], ek[n], ec[n] = x, y, kind, cost
+    end
+
+    local function expand(x, y)
+        n = 0
+        for s = -1, 1, 2 do
+            local ax = x + s
+            if open(ax, y) then
+                if sup(ax, y) then
+                    add(ax, y, "walk", 1)
+                else
+                    -- jatuh sampai ketemu pijakan
+                    local fy = y + 1
+                    while fy < H and fy - y <= 40 and open(ax, fy) and not sup(ax, fy) do
+                        fy = fy + 1
+                    end
+                    if fy < H and open(ax, fy) and sup(ax, fy) then
+                        add(ax, fy, "fall", 1 + 0.5 * (fy - y))
+                    end
+                    -- lompati lubang 1-2 tile
+                    if open(x, y - 1) and open(x, y - 2) then
+                        for dist = 2, 3 do
+                            local mx = x + (dist - 1) * s
+                            if not (open(mx, y) and open(mx, y - 1) and open(mx, y - 2)) then break end
+                            if dist == 3 and sup(mx, y) then break end
+                            local bx = x + dist * s
+                            if open(bx, y - 1) and open(bx, y - 2) then
+                                for k = 0, 2 do
+                                    if not open(bx, y + k) then break end
+                                    if sup(bx, y + k) then
+                                        add(bx, y + k, "gap", dist + 0.5 + 0.5 * k)
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            -- lompat naik 1-3 tile (atas kepala harus kosong)
+            for dy = 1, 3 do
+                if not open(x, y - dy) then break end
+                if open(x, y - dy - 1) and open(ax, y - dy) and sup(ax, y - dy) and open(ax, y - dy - 1) then
+                    add(ax, y - dy, "jump", 1 + 1.5 * dy)
+                end
+            end
+            -- tangga lahan: naik 1-2 tile ke lorong setinggi 1 tile
+            for dy = 1, 2 do
+                if open(x, y - 1) and (dy == 1 or open(x, y - 2)) and open(ax, y - dy) and sup(ax, y - dy)
+                    and not (open(x, y - dy - 1) and open(ax, y - dy - 1)) then
+                    add(ax, y - dy, "stair", 3 + 1.5 * dy)
+                end
+            end
+        end
+        return n
+    end
+
+    local startI = sy * W + sx
+    local g, came, kind, closed = { [startI] = 0 }, {}, {}, {}
+    local hf, hi, hn = {}, {}, 0
+    hn = heapPush(hf, hi, hn, h(sx, sy), startI)
+    local expanded, popped = 0, 0
+    local now = os.clock()
+    local nextSlice = now + 0.001
+
+    while hn > 0 do
+        popped = popped + 1
+        if popped % 8 == 0 and os.clock() >= nextSlice then
+            task.wait()
+            if not moveOk() or Refs.World ~= w or w.fg ~= grid or w.name ~= worldName then
+                return nil, false, closed
+            end
+            nextSlice = os.clock() + 0.001
+        end
+        local cur
+        cur, hn = heapPop(hf, hi, hn)
+        if not closed[cur] then
+            closed[cur] = true
+            local cx, cy = cur % W, floor(cur / W)
+            if isGoal(cx, cy) then
+                local path = {}
+                local i = cur
+                while i ~= startI do
+                    local p = came[i]
+                    path[#path + 1] = {
+                        fx = p % W, fy = floor(p / W), x = i % W, y = floor(i / W),
+                        kind = kind[i], key = p * WH + i,
+                    }
+                    i = p
+                end
+                for left = 1, floor(#path / 2) do
+                    local right = #path - left + 1
+                    path[left], path[right] = path[right], path[left]
+                end
+                return path, false, closed
+            end
+            expanded = expanded + 1
+            if expanded > MAX_EXPAND then return nil, false, closed end
+            local gc = g[cur]
+            local cnt = expand(cx, cy)
+            for k = 1, cnt do
+                local ni = ey[k] * W + ex[k]
+                if not closed[ni] then
+                    local bad = BadEdge[cur * WH + ni]
+                    if not (bad and bad > now) then
+                        local ng = gc + ec[k]
+                        local old = g[ni]
+                        if old == nil or ng < old then
+                            g[ni], came[ni], kind[ni] = ng, cur, ek[k]
+                            hn = heapPush(hf, hi, hn, ng + h(ex[k], ey[k]), ni)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil, true, closed -- tidak ada jalan sama sekali
+end
+
+-- tile (x,y) berdekatan dengan area yang bisa dijangkau?
+local function reachNear(set, x, y, W)
+    for dy = -1, 1 do
+        local ty = y + dy
+        if ty >= 0 then
+            for dx = -1, 1 do
+                local tx = x + dx
+                if tx >= 0 and tx < W and set[ty * W + tx] then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- daftar area terjangkau (hanya kalau startI ada di dalamnya, umur < 30 dtk)
+local function reachFilter(startI)
+    local c = Reach
+    if c and c.world == Refs.World and os.clock() - c.at < 30 and c.set[startI] then return c.set end
+    return nil
+end
+
+-- ---------- gerak ----------
+local function frame()
+    task.wait()
+    return moveOk()
+end
+
+-- jalan sampai berdiri di tengah tile tujuan
+local function execWalk(tx, ty, tolerance)
+    tolerance = tolerance or 0.2
+    local cx = tx + 0.5
+    local s0 = playerState()
+    if not s0 then return false end
+    local limit = 1.5 + abs(cx - s0.x) * 0.35
+    local t0 = os.clock()
+    while frame() do
+        local s = playerState()
+        if not s or s.dead then return false end
+        local nx, ny = floor(s.x), floor(s.y - 0.475)
+        if s.grounded and ny ~= ty then return false end
+        steerX(s, cx, min(0.1, tolerance * 0.5))
+        if nx == tx and abs(s.x - cx) <= tolerance and s.grounded and abs(s.vx or 0) < 2 then
+            Input.left, Input.right = false, false
+            return true
+        end
+        if os.clock() - t0 > limit then return false end
+    end
+    return false
+end
+
+-- jalan ke pinggir lalu jatuh ke tile tujuan
+local function execFall(e)
+    local cx = e.x + 0.5
+    local limit = 1.5 + 0.3 * (e.y - e.fy)
+    local t0 = os.clock()
+    while frame() do
+        local s = playerState()
+        if not s or s.dead then return false end
+        steerX(s, cx, 0.1)
+        if s.grounded then
+            local nx, ny = floor(s.x), floor(s.y - 0.475)
+            if ny == e.y then
+                if nx == e.x and abs(s.x - cx) <= 0.25 then return true end
+            elseif ny ~= e.fy then
+                return false
+            end
+        end
+        if os.clock() - t0 > limit then return false end
+    end
+    return false
+end
+
+-- lompat naik ke tile sebelah
+local function execJump(e)
+    if not execWalk(e.fx, e.fy) then return false end
+    local dy = e.fy - e.y
+    local top = e.y + 1
+    local releaseY = top - ((dy == 1) and 0 or 0.4)
+    local cx = e.x + 0.5
+    releaseInput()
+    if not frame() then return false end
+    Input.jump = true
+    local t0 = os.clock()
+    local airborne = false
+    while frame() do
+        local s = playerState()
+        if not s or s.dead then return false end
+        if not s.grounded then airborne = true end
+        if Input.jump and (s.y <= releaseY or (airborne and (s.vy or 0) >= 0)) then
+            Input.jump = false
+        end
+        if s.y <= top + 0.25 then
+            steerX(s, cx, 0.1)
+        else
+            steerX(s, e.fx + 0.5, 0.15)
+        end
+        if airborne and s.grounded then
+            local nx, ny = floor(s.x), floor(s.y - 0.475)
+            if ny == e.y then
+                if nx == e.x and abs(s.x - cx) <= 0.25 then
+                    Input.jump = false
+                    return true
+                end
+            else
+                return false
+            end
+        end
+        if not airborne and os.clock() - t0 > 0.35 then return false end
+        if os.clock() - t0 > 1.8 then return false end
+    end
+    return false
+end
+
+-- lompati lubang: ancang-ancang, lompat di ujung, rem di udara
+local function execGap(e)
+    if not execWalk(e.fx, e.fy) then return false end
+    local s0 = playerState()
+    if not s0 then return false end
+    local dir = (e.x > e.fx) and 1 or -1
+    local takeoff = e.fx + 0.5 + dir * 0.6
+    local startY = s0.y
+    local cx = e.x + 0.5
+    releaseInput()
+    local t0 = os.clock()
+    local jumped, airborne, jumpAt = false, false, 0
+    while frame() do
+        local s = playerState()
+        if not s or s.dead then return false end
+        if not jumped then
+            Input.left, Input.right = dir < 0, dir > 0
+            if (s.x - takeoff) * dir >= 0 or not s.grounded then
+                jumped, jumpAt = true, os.clock()
+                Input.jump = s.grounded
+            end
+        else
+            if not s.grounded then airborne = true end
+            if Input.jump and (s.y <= startY - 1 or (airborne and (s.vy or 0) >= 0)) then
+                Input.jump = false
+            end
+            steerX(s, cx, 0.1)
+            if airborne and s.grounded then
+                local nx, ny = floor(s.x), floor(s.y - 0.475)
+                if ny == e.y then
+                    if nx == e.x and abs(s.x - cx) <= 0.25 then return true end
+                else
+                    return false
+                end
+            end
+            if not airborne and os.clock() - jumpAt > 0.35 then return false end
+        end
+        if os.clock() - t0 > 2.2 then return false end
+    end
+    return false
+end
+
+-- tangga lahan: naik 1-2 tile ke lorong setinggi 1 tile (3 cara dicoba)
+local function execStair(e)
+    if not execWalk(e.fx, e.fy) then return false end
+    local dir = (e.x > e.fx) and 1 or -1
+    local top = e.y + 1
+    local hug = e.fx + 0.5 + dir * 0.17
+    for try = 1, 3 do
+        local t0 = os.clock()
+        while frame() do
+            local s = playerState()
+            if not s or s.dead then return false end
+            steerX(s, hug, 0.03)
+            if abs(s.x - hug) <= 0.06 and abs(s.vx or 0) < 1 then break end
+            if os.clock() - t0 > 0.8 then break end
+        end
+        releaseInput()
+        if not frame() then return false end
+        local s0 = playerState()
+        if not s0 then return false end
+        local y0 = s0.y
+        Input.jump = true
+        t0 = os.clock()
+        local airborne, landed = false, nil
+        while frame() do
+            local s = playerState()
+            if not s or s.dead then return false end
+            if not s.grounded then airborne = true end
+            if Input.jump and (s.y <= top - 0.1 or (airborne and (s.vy or 0) >= 0)) then
+                Input.jump = false
+            end
+            local press = (try == 1 and s.y <= top + 0.02) or (try == 2 and s.y <= y0 - 0.15) or (try == 3 and s.y <= top + 0.25)
+            if airborne and press then
+                Input.right, Input.left = dir > 0, dir < 0
+            else
+                steerX(s, hug, 0.03)
+            end
+            if airborne and s.grounded then
+                landed = floor(s.y - 0.475)
+                break
+            end
+            if not airborne and os.clock() - t0 > 0.35 then break end
+            if os.clock() - t0 > 1.8 then break end
+        end
+        releaseInput()
+        if landed == e.y then
+            return execWalk(e.x, e.y)
+        end
+        if landed ~= nil and landed ~= e.fy then return false end
+        if not execWalk(e.fx, e.fy) then return false end
+    end
+    return false
+end
+
+-- jalankan seluruh path hasil A*; false kalau ada langkah yang gagal
+local function followPath(path)
+    local i = 1
+    while i <= #path do
+        if not moveOk() then return false end
+        local e = path[i]
+        local last, ok = i, false
+        if e.kind == "walk" then
+            -- langkah searah digabung jadi satu gerakan
+            local dir = e.x - e.fx
+            while path[last + 1] and path[last + 1].kind == "walk" and (path[last + 1].x - path[last + 1].fx) == dir do
+                last = last + 1
+            end
+            P.Status = ("Jalan ke (%d,%d)"):format(path[last].x, path[last].y)
+            ok = execWalk(path[last].x, path[last].y)
+        elseif e.kind == "fall" then
+            P.Status = ("Turun ke (%d,%d)"):format(e.x, e.y)
+            ok = execFall(e)
+        elseif e.kind == "jump" then
+            P.Status = ("Lompat ke (%d,%d)"):format(e.x, e.y)
+            ok = execJump(e)
+        elseif e.kind == "gap" then
+            P.Status = ("Lompati lubang ke (%d,%d)"):format(e.x, e.y)
+            ok = execGap(e)
+        elseif e.kind == "stair" then
+            P.Status = ("Naik tangga ke (%d,%d)"):format(e.x, e.y)
+            ok = execStair(e)
+        end
+        releaseInput()
+        if not ok then
+            BadEdge[e.key] = os.clock() + ((e.kind == "stair") and 5 or 20)
+            return false
+        end
+        i = last + 1
+    end
+    return true
+end
+
+-- Pindah ke tile (tx,ty) lewat A*. true = sampai (atau sudah cukup dekat).
+local function travelTo(tx, ty)
+    local cur = playerState()
+    if not cur or cur.dead then return false end
+    local w = Refs.World
+    local W = w.w
+    local cx, cy = startNode(cur)
+    local goal = { [ty * W + tx] = true }
+    local path, exhausted, closed = astar(cx, cy, goal, tx, ty, 0.5)
+    if not path and moveOk() then
+        path, exhausted, closed = astar(cx, cy, goal, tx, ty, 1.2)
+    end
+    if not path then
+        -- seluruh area sudah diperiksa dan tidak ada jalan: ingat area ini supaya
+        -- tile di seberang jurang / di pulau lain tidak dicari berulang-ulang
+        if exhausted then Reach = { set = closed, at = os.clock(), world = w } end
+        return false
+    end
+    if #path == 0 then return execWalk(cx, cy, 0.3) end
+    return followPath(path)
+end
+
 ---------------------------------------------------------------------
 -- AUTO PLANT
 ---------------------------------------------------------------------
 local lastRespawn, emptyDone = 0, false
-local Skip = {}   -- ["x,y"] = waktu habis
+local Skip = {}    -- [y*W+x] = waktu habis (tile yang dilewati sementara)
+local Tries = {}   -- [y*W+x] = berapa kali lewat tanpa berhasil ditanam
+local Row = { y = nil }   -- baris yang sedang dikerjakan (dikunci sampai selesai)
 
-local function live() return alive() and P.Running end
-
--- Lari menyusuri baris tempat karakter berdiri dan tanam semua tile yang terjangkau SAMBIL berjalan.
-local function sweepRow(s, id)
+-- Port farmerScan(): pindai SELURUH world mencari tile kosong yang punya pijakan.
+-- Pilih baris yang sedang dikerjakan dulu, kalau tidak ada: baris terdekat dengan karakter.
+-- Hasil: y baris, daftar tile (urut kiri -> kanan), jumlah baris kandidat. nil = tidak ada.
+local function plantScan(px, py, startI, seedId)
     local w = Refs.World
-    local y = floor(s.y - 0.475)
-    local sx = floor(s.x)
-    if not standable(sx, y) then
-        P.Status = "Berdiri di atas tanah dulu (tile ini tidak bisa diinjak)"
-        task.wait(0.5)
-        return
-    end
-    -- bagian baris yang menyambung dan bisa dilewati, sekitar posisi karakter
-    local lo, hi = sx, sx
-    while standable(lo - 1, y) do lo = lo - 1 end
-    while standable(hi + 1, y) do hi = hi + 1 end
-
-    -- semua tile tanam di bagian itu
-    local list, pLo, pHi = {}, math.huge, -math.huge
+    local W, H = w.w, w.h
     local now = os.clock()
-    for x = lo, hi do
-        local key = x .. "," .. y
-        if (not Skip[key] or Skip[key] < now) and plantSpotOk(x, y, id) then
-            list[#list + 1] = { x = x, y = y, key = key }
-            if x < pLo then pLo = x end
-            if x > pHi then pHi = x end
+    local filter = reachFilter(startI)
+    local rows, scanned = {}, 0
+    for y = 0, H - 2 do
+        local frow, below = w.fg[y], w.fg[y + 1]
+        if below then
+            for x = 0, W - 1 do
+                local id = frow and frow[x] or 0
+                if id == 0 then
+                    local b = below[x] or 0
+                    if b ~= 0 then
+                        local idx = y * W + x
+                        local sk = Skip[idx]
+                        if (not sk or sk < now)
+                            and (not P.Config.GroundFilter or groundOk(b))
+                            and (not filter or reachNear(filter, x, y, W)) then
+                            local r = rows[y]
+                            if not r then r = {} rows[y] = r end
+                            r[#r + 1] = { x = x, y = y, idx = idx }
+                        end
+                    end
+                end
+            end
+        end
+        scanned = scanned + W
+        if scanned >= 6000 then
+            scanned = 0
+            task.wait()
+            if not live() then return nil end
         end
     end
-    if #list == 0 then
-        P.Status = ("Baris y %d penuh / tidak ada tempat tanam (x %d..%d)"):format(y, lo, hi)
-        task.wait(0.5)
+    local order = {}
+    for y in pairs(rows) do order[#order + 1] = y end
+    local lock = Row.y
+    local function rowKey(y) return (y == lock) and -1 or abs(y - py) end
+    table.sort(order, function(a, b)
+        local ka, kb = rowKey(a), rowKey(b)
+        if ka ~= kb then return ka < kb end
+        return a < b
+    end)
+    for _, y in ipairs(order) do
+        local list = rows[y]
+        table.sort(list, function(a, b) return a.x < b.x end)
+        local ok = {}
+        for _, t in ipairs(list) do
+            if plantSpotOk(t.x, t.y, seedId) then
+                ok[#ok + 1] = t
+            else
+                Skip[t.idx] = now + 120
+            end
+        end
+        if #ok > 0 then
+            Row.y = y
+            return y, ok, #order
+        end
+    end
+    Row.y = nil
+    return nil
+end
+
+-- Satu putaran tanam: scan world -> pilih baris -> tanam sambil jalan (A* antar segmen / antar baris).
+local function plantStep(s, id)
+    local w = Refs.World
+    local W = w.w
+    local px, py = floor(s.x), floor(s.y - 0.475)
+    local sx0, sy0 = startNode(s)
+    P.Status = "Mencari tempat tanam di seluruh world..."
+    local rowY, list, rowsLeft = plantScan(px, py, sy0 * W + sx0, id)
+    if not live() then return end
+    if not rowY then
+        P.Status = "Tidak ada tempat tanam yang terjangkau di world"
+        task.wait(1)
         return
     end
-
     if not hookInput() then
         P.Status = "WorldMenu.isDown tidak ketemu: tidak bisa berjalan"
         task.wait(1)
         return
     end
 
+    -- urutan kunjungan: dari ujung terdekat menuju ujung satunya
+    local order = list
+    if #list > 1 and abs(px - list[#list].x) < abs(px - list[1].x) then
+        order = {}
+        for i = #list, 1, -1 do order[#order + 1] = list[i] end
+    end
+
     -- penanam berjalan paralel dengan gerakan: tiap tile yang masuk jangkauan langsung ditanam
     local R = reach()
+    local per = max(P.Config.PlantMs, 140) / 1000
     local active, done = true, {}
     task.spawn(function()
         while active and live() do
@@ -680,16 +1280,16 @@ local function sweepRow(s, id)
                 local bt, bd
                 if sid then
                     for _, t in ipairs(list) do
-                        if not done[t.key] and stateReaches(cur, t.x, t.y, R) and fgIdAt(t.x, t.y) == 0 then
+                        if not done[t.idx] and stateReaches(cur, t.x, t.y, R) and fgIdAt(t.x, t.y) == 0 then
                             local d = abs(t.x + 0.5 - cur.x)
                             if not bd or d < bd then bt, bd = t, d end
                         end
                     end
                 end
                 if bt then
-                    done[bt.key] = true
+                    done[bt.idx] = true
                     plantSeed(bt.x, bt.y, sid)
-                    task.wait(max(P.Config.PlantMs, 140) / 1000)
+                    task.wait(per)
                 else
                     task.wait()
                 end
@@ -699,25 +1299,63 @@ local function sweepRow(s, id)
         end
     end)
 
-    -- lari: ke ujung terdekat dulu, lalu terus ke ujung lainnya
-    local near, far = pLo, pHi
-    if abs(sx - pHi) < abs(sx - pLo) then near, far = pHi, pLo end
-    P.Status = ("Lari tanam baris y %d: x %d -> %d (%d tempat)"):format(y, near, far, #list)
-    Input.active = true
     local function cond() return live() and pickSeed() ~= nil end
-    for _, tx in ipairs({ near, far }) do
-        if not cond() then break end
-        if not walkTo(tx + 0.5, y, cond) then break end
+    local function pendingInReach(cur)
+        local n = 0
+        for _, t in ipairs(list) do
+            if not done[t.idx] and fgIdAt(t.x, t.y) == 0 and stateReaches(cur, t.x, t.y, R) then n = n + 1 end
+        end
+        return n
     end
+
+    P.Status = ("Tanam baris y %d: %d tempat (x %d..%d)"):format(rowY, #list, list[1].x, list[#list].x)
+    MoveCond = cond
+    Input.active = true
+    local fails = 0
+    for _, t in ipairs(order) do
+        if not cond() then break end
+        if not done[t.idx] and fgIdAt(t.x, t.y) == 0 then
+            local cur = playerState()
+            if not cur or cur.dead then break end
+            if stateReaches(cur, t.x, t.y, R) then
+                -- sudah terjangkau: biarkan penanam menyelesaikan, jangan lari meninggalkannya
+                local lim = per * (pendingInReach(cur) + 1) + 0.3
+                local t0 = os.clock()
+                while cond() and not done[t.idx] and fgIdAt(t.x, t.y) == 0 and os.clock() - t0 < lim do
+                    task.wait()
+                end
+            else
+                -- di luar jangkauan (segmen lain / beda ketinggian): cari jalan A* ke sana
+                P.Status = ("Pindah ke segmen berikutnya (%d,%d) baris y %d"):format(t.x, t.y, rowY)
+                if not travelTo(t.x, t.y) then
+                    Skip[t.idx] = os.clock() + 60
+                    fails = fails + 1
+                    if fails >= 3 then break end
+                end
+            end
+        end
+    end
+    MoveCond = live
     releaseInput()
     Input.active = false
-    task.wait(max(P.Config.PlantMs, 140) / 1000 + 0.1) -- tile terakhir sempat ditanam
+    task.wait(per + 0.1) -- tile terakhir sempat ditanam
     active = false
 
-    -- tile yang tidak sempat ditanam dilewati sebentar supaya tidak mengulang tanpa henti
-    local planted = 0
+    -- hitung hasil: tile yang tetap kosong ditandai, setelah 4 kali gagal dilewati 60 detik
+    local planted, hasSeed = 0, pickSeed() ~= nil
     for _, t in ipairs(list) do
-        if done[t.key] then planted = planted + 1 else Skip[t.key] = os.clock() + 20 end
+        if fgIdAt(t.x, t.y) ~= 0 then
+            Tries[t.idx] = nil
+            planted = planted + 1
+        elseif hasSeed then
+            local n = (Tries[t.idx] or 0) + 1
+            if n >= 4 then
+                Skip[t.idx] = os.clock() + 60
+                Tries[t.idx] = nil
+            else
+                Tries[t.idx] = n
+            end
+        end
     end
     if planted == 0 then task.wait(0.5) end
 end
@@ -819,7 +1457,7 @@ local function step()
         if id then
             emptyDone = false
             if not s.grounded then task.wait(0.05) return end
-            sweepRow(s, id)
+            plantStep(s, id)
             return
         end
         -- Seed habis: respawn SATU KALI untuk mengambil stok berikutnya.
@@ -828,6 +1466,10 @@ local function step()
             P.Status = "Seed habis: respawn ke spawn point..."
             if respawnAndWait(live) then
                 P.Respawns = P.Respawns + 1
+                table.clear(Skip)
+                table.clear(Tries)
+                table.clear(BadEdge)
+                Row.y, Reach = nil, nil
                 -- Beri waktu inventory/backpack terisi setelah spawn.
                 task.wait(1.5)
                 local stable = 0
