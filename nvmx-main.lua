@@ -1,4 +1,5 @@
--- n4th-plant.lua | TAHAP 1: Auto Plant + respawn otomatis kalau seed habis
+-- n4th-plant.lua | Auto Plant Cycle
+-- N4TH_VERSION = "1.0.1"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * Lari menyusuri 1 baris (tombol buatan lewat WorldMenu.isDown) dan tanam SAMBIL berjalan,
@@ -8,9 +9,13 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
+local N4TH_VERSION = "1.0.1"
+local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
 local P = {
+    Version = N4TH_VERSION,
+    UpdateStatus = "Siap",
     Running = false,
     Planted = 0,
     Respawns = 0,
@@ -874,6 +879,38 @@ end
 function P.Stop() P.Running = false end
 
 ---------------------------------------------------------------------
+-- GITHUB AUTO UPDATE
+---------------------------------------------------------------------
+local function fetchLatestScript()
+    local ok, source = pcall(function()
+        return game:HttpGet(UPDATE_URL)
+    end)
+    if not ok or type(source) ~= "string" or #source < 100 then
+        return false, "Gagal mengambil script dari GitHub"
+    end
+    local remoteVersion = source:match('N4TH_VERSION%s*=%s*"([%w%.%-_]+)"')
+        or source:match("N4TH_VERSION%s*=%s*'([%w%.%-_]+)'")
+    if not remoteVersion then
+        return false, "Versi tidak ditemukan di file GitHub"
+    end
+    if remoteVersion == N4TH_VERSION then
+        return true, "Sudah versi terbaru (" .. remoteVersion .. ")", false
+    end
+    local compiler = loadstring or load
+    if type(compiler) ~= "function" then return false, "loadstring tidak tersedia" end
+    local chunk, compileErr = compiler(source)
+    if type(chunk) ~= "function" then
+        return false, "Compile gagal: " .. tostring(compileErr)
+    end
+    P.UpdateStatus = "Memasang versi " .. remoteVersion .. "..."
+    P.Stop()
+    task.wait(0.15)
+    local ran, runErr = pcall(chunk)
+    if not ran then return false, "Eksekusi update gagal: " .. tostring(runErr) end
+    return true, "Update dijalankan: " .. remoteVersion, true
+end
+
+---------------------------------------------------------------------
 -- UI KECIL
 ---------------------------------------------------------------------
 local Gui
@@ -893,7 +930,7 @@ local function buildUI()
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
     local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(230, 202), UDim2.new(0, 12, 0.5, -88)
+    f.Size, f.Position = UDim2.fromOffset(246, 246), UDim2.new(0, 12, 0.5, -123)
     f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
     f.Active, f.Draggable = true, true
     f.Parent = Gui
@@ -903,8 +940,14 @@ local function buildUI()
     title.BackgroundTransparency, title.TextXAlignment = 1, Enum.TextXAlignment.Left
     title.Font, title.TextSize, title.TextColor3 = Enum.Font.GothamBold, 14, Color3.new(1, 1, 1)
     title.Text, title.Parent = "n4th | Auto Plant", f
+    local versionLabel = Instance.new("TextLabel")
+    versionLabel.Size, versionLabel.Position = UDim2.new(1, -16, 0, 16), UDim2.fromOffset(8, 25)
+    versionLabel.BackgroundTransparency = 1
+    versionLabel.Font, versionLabel.TextSize = Enum.Font.Gotham, 10
+    versionLabel.TextColor3, versionLabel.TextXAlignment = Color3.fromRGB(150, 160, 175), Enum.TextXAlignment.Left
+    versionLabel.Text, versionLabel.Parent = "VERSION " .. N4TH_VERSION, f
     local btn = Instance.new("TextButton")
-    btn.Size, btn.Position = UDim2.new(1, -16, 0, 30), UDim2.fromOffset(8, 28)
+    btn.Size, btn.Position = UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 44)
     btn.BackgroundColor3, btn.BorderSizePixel = Color3.fromRGB(46, 160, 90), 0
     btn.Font, btn.TextSize, btn.TextColor3 = Enum.Font.GothamBold, 14, Color3.new(1, 1, 1)
     btn.Text, btn.Parent = "START", f
@@ -913,7 +956,7 @@ local function buildUI()
     -- pilihan tanah: [Filter] [Dirt] [Wood]
     local function toggle(text, key, x, w)
         local b = Instance.new("TextButton")
-        b.Size, b.Position = UDim2.fromOffset(w, 24), UDim2.fromOffset(x, 64)
+        b.Size, b.Position = UDim2.fromOffset(w, 24), UDim2.fromOffset(x, 77)
         b.BorderSizePixel, b.Font, b.TextSize = 0, Enum.Font.GothamBold, 12
         b.TextColor3, b.Parent = Color3.new(1, 1, 1), f
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
@@ -930,7 +973,7 @@ local function buildUI()
     toggle("Wood", "PlantWood", 170, 52)
     -- pilih seed: klik untuk ganti (Auto -> seed di inventori satu per satu)
     local seedBtn = Instance.new("TextButton")
-    seedBtn.Size, seedBtn.Position = UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 94)
+    seedBtn.Size, seedBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 107)
     seedBtn.BackgroundColor3, seedBtn.BorderSizePixel = Color3.fromRGB(70, 70, 80), 0
     seedBtn.Font, seedBtn.TextSize, seedBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
     seedBtn.Text, seedBtn.Parent = "Seed: Auto", f
@@ -949,7 +992,28 @@ local function buildUI()
         end
         P.Config.SeedId = nextId          -- lewat seed terakhir -> kembali ke Auto (nil)
     end)
-    info.Size, info.Position = UDim2.new(1, -16, 0, 68), UDim2.fromOffset(8, 126)
+    local updateBtn = Instance.new("TextButton")
+    updateBtn.Size, updateBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 138)
+    updateBtn.BackgroundColor3, updateBtn.BorderSizePixel = Color3.fromRGB(65, 95, 150), 0
+    updateBtn.Font, updateBtn.TextSize, updateBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
+    updateBtn.Text, updateBtn.Parent = "REFRESH / UPDATE GITHUB", f
+    Instance.new("UICorner", updateBtn).CornerRadius = UDim.new(0, 6)
+    updateBtn.MouseButton1Click:Connect(function()
+        if updateBtn:GetAttribute("Busy") then return end
+        updateBtn:SetAttribute("Busy", true)
+        updateBtn.Text = "CHECKING GITHUB..."
+        P.UpdateStatus = "Memeriksa GitHub..."
+        task.spawn(function()
+            local okUpdate, message, restarted = fetchLatestScript()
+            if not restarted then
+                P.UpdateStatus = message
+                updateBtn.Text = "REFRESH / UPDATE GITHUB"
+                updateBtn:SetAttribute("Busy", false)
+            end
+            if not okUpdate then warn("[n4th-plant] " .. tostring(message)) end
+        end)
+    end)
+    info.Size, info.Position = UDim2.new(1, -16, 0, 72), UDim2.fromOffset(8, 170)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
@@ -962,7 +1026,7 @@ local function buildUI()
             btn.BackgroundColor3 = P.Running and Color3.fromRGB(200, 70, 70) or Color3.fromRGB(46, 160, 90)
             local sid = P.Config.SeedId
             seedBtn.Text = sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (klik untuk pilih)"
-            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns)
+            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nUpdate: %s"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns, P.UpdateStatus)
             task.wait(0.25)
         end
     end)
