@@ -2430,6 +2430,12 @@ local function doInvRefresh(force)
         selectSaved(UI.InvDropdown, labels, State.SelectedId)
     end
     local sids = seedIds()
+    do -- seed yang sudah dipilih tetap ada di daftar walau habis di backpack (x0)
+        for _, keep in ipairs({ Pabrik.SeedId, Farmer.SeedId }) do
+            if type(keep) == "number" and ItemDB[keep] and not table.find(sids, keep) then sids[#sids + 1] = keep end
+        end
+        table.sort(sids)
+    end
     local ssig = table.concat(sids, ",")
     if force or ssig ~= lastSeedSig then
         lastSeedSig = ssig
@@ -8883,8 +8889,13 @@ local function pabrikLoop(runId)
                 -- data pohon belum terbaca: JANGAN berhenti, cari terus (baru ada setelah seed tertanam)
                 pcall(findTreeRefs)
             elseif not nextReady and (nReady or 0) == 0 and seeds <= 0 and blocks <= 0 then
-                if Pabrik.stop then Pabrik.stop("Seed & block habis, tidak ada pohon tumbuh") end
-                break
+                -- seed & block habis: TIDAK berhenti. Cari seed / block yang tercecer, lalu tunggu terus.
+                Pabrik.Status = "Seed & block habis, mencari drop seed/block..."
+                Move.fetchDrops(live, 999, function(d) return d.id == o.seed or d.id == o.block end, 20)
+                releaseInput()
+                if invCount(o.seed) <= 0 and invCount(o.block) <= 0 then
+                    Pabrik.Status = "Seed & block habis, menunggu (tetap berjalan)"
+                end
             end
             if (nReady or 0) > 0 then
                 -- ada pohon siap tapi tidak terjangkau: lama-lama reset daftar lewati & jalur
