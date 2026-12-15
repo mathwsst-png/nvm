@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.4.0"
+-- N4TH_VERSION = "1.5.0"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -11,10 +11,12 @@
 --   * Blok hasil panen >= DropAt (200) -> jalan ke titik drop (tombol "Set titik drop"), drop, lalu lanjut kerja
 --   * v1.4.0: panen selesai -> AMBIL drop hasil panen (blok/seed baru saja, bukan tumpukan lama) sampai blok 200 -> respawn
 --             -> jalan ke titik drop -> berdiri di tengah tile + hadap arah yang sama seperti saat ditandai -> drop
+--   * v1.5.0: setelah drop -> FASE BREAK: jalan ke posisi break, place + break di grid tile (seperti Auto Farm referensi),
+--             blok habis -> isi ulang dari titik drop, ulangi sampai stok di titik drop habis -> lanjut tanam
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.4.0"
+local N4TH_VERSION = "1.5.0"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -29,10 +31,14 @@ local P = {
     Got = {},              -- seed yang pernah dipanen (untuk cari blok hasil panen)
     Dropped = 0,
     Collected = 0,         -- jumlah drop hasil panen yang berhasil diambil
+    Broken = 0, Placed = 0, -- statistik fase break
+    Post = nil,            -- siklus pasca panen: "DROP" -> "BREAK" -> nil
     CollectDone = false,   -- sudah mengambil drop pada siklus panen ini
     DropOffUntil = 0,
     HarvestMark = 0,
     DropPoint = G.N4TH_PlantDrop, -- { x, y, world }: titik drop blok (tahan sampai script dijalankan ulang)
+    BreakPoint = G.N4TH_PlantBreak, -- { x, y, world }: posisi break (tahan sampai script dijalankan ulang)
+    Grid = G.N4TH_PlantGrid or {},  -- { ["dx,dy"] = true }: tile break relatif dari posisi break
     Status = "Menyiapkan...",
     Config = {
         SeedId = nil,          -- nil = pakai seed pertama yang ada di inventori
@@ -46,9 +52,15 @@ local P = {
         DropAt = 200,          -- blok hasil panen sebanyak ini -> pergi drop (maksimal inventori 200)
         CollectFirst = true,   -- panen selesai: ambil dulu drop hasil panen sebelum respawn
         CollectMaxSec = 180,   -- batas waktu mengambil drop per siklus
+        BreakPhase = true,     -- setelah drop: place + break di grid, isi ulang dari titik drop
+        PlaceMs = 250,         -- jeda setelah tiap place (fase break)
+        BreakMs = 220,         -- jeda tiap pukulan (minimal 200)
+        AfterBreakMs = 250,    -- jeda setelah block pecah
+        BreakMaxSec = 3600,    -- batas waktu satu fase break
     },
 }
 G.N4TH_Plant = P
+G.N4TH_PlantGrid = P.Grid
 local function alive() return G.N4TH_Plant == P end
 
 local floor, abs, min, max = math.floor, math.abs, math.min, math.max
@@ -1394,7 +1406,7 @@ end
 
 -- blok yang sudah >= DropAt. Seed fokus dipilih -> hanya blok seed itu;
 -- Auto (semua seed) -> blok dari seed yang pernah dipanen.
-local function dropList()
+local function dropList(limitArg)
     local ids = {}
     local focus = P.Config.SeedId
     if focus then
@@ -1403,7 +1415,7 @@ local function dropList()
         for sid in pairs(P.Got) do ids[sid] = true end
     end
     local out, seen = {}, {}
-    local limit = P.Config.DropAt or 190
+    local limit = limitArg or P.Config.DropAt or 190
     for sid in pairs(ids) do
         local b = blockOfSeed(sid)
         if b and not seen[b] then
@@ -1531,17 +1543,18 @@ local function alignDrop(dx, dy, face, cond)
     return dropAligned(dx, dy, face)
 end
 
--- Tandai titik drop: posisi (tile) + arah hadap disimpan, dan diverifikasi dengan fungsi yang SAMA
--- dengan yang dipakai saat drop, jadi yang disimpan = yang nanti dipakai.
-local function markDropPoint()
-    if P.Running then P.Status = "Tekan STOP dulu, lalu tandai titik drop" return end
+-- Baca & verifikasi titik yang akan ditandai: karakter diam di tanah, tile punya pijakan, lalu posisi
+-- (+ arah hadap kalau withFace) diselaraskan dengan fungsi yang SAMA dengan yang dipakai saat dipakai nanti.
+-- Hasil: x, y, face   ATAU   nil, alasan
+local function readMark(withFace)
+    if P.Running then return nil, "Tekan STOP dulu, lalu tandai titiknya" end
     local w = Refs.World
-    if not w then P.Status = "Data game belum siap" return end
-    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia" return end
+    if not w then return nil, "Data game belum siap" end
+    if not hookInput() then return nil, "WorldMenu.isDown tidak tersedia" end
     local st, stable, t0 = nil, 0, os.clock()
     while os.clock() - t0 < 3 do
         st = playerState()
-        if not st or st.dead then P.Status = "Posisi karakter belum terbaca" return end
+        if not st or st.dead then return nil, "Posisi karakter belum terbaca" end
         if st.grounded and abs(st.vx or 0) < 0.05 and abs(st.vy or 0) < 0.05 then
             stable = stable + 1
             if stable >= 3 then break end
@@ -1550,12 +1563,12 @@ local function markDropPoint()
         end
         task.wait(0.1)
     end
-    if stable < 3 then P.Status = "Berdiri diam di tanah dulu (jangan lompat / jalan), lalu klik lagi" return end
-    local face = (st.facing or 1) < 0 and -1 or 1
+    if stable < 3 then return nil, "Berdiri diam di tanah dulu (jangan lompat / jalan), lalu klik lagi" end
+    local face = withFace and ((st.facing or 1) < 0 and -1 or 1) or nil
     local x, y = floor(st.x), floor(st.y - 0.475)
-    if not realSupport(x, y) then P.Status = ("Tile (%d,%d) tidak punya pijakan; berdiri di tengah block"):format(x, y) return end
-    if solidAt(x, y) or solidAt(x, y - 1) then P.Status = "Tile berdiri tertutup block" return end
-    P.Status = "Menyelaraskan posisi titik drop..."
+    if not realSupport(x, y) then return nil, ("Tile (%d,%d) tidak punya pijakan; berdiri di tengah block"):format(x, y) end
+    if solidAt(x, y) or solidAt(x, y - 1) then return nil, "Tile berdiri tertutup block" end
+    P.Status = "Menyelaraskan posisi..."
     local cond = function() return alive() end
     local ok = false
     for _ = 1, 3 do
@@ -1566,13 +1579,26 @@ local function markDropPoint()
     releaseInput()
     Input.active = false
     if not ok then
-        P.Status = "Gagal menyelaraskan posisi / arah di tile ini (tengah tile atau hadap tidak tercapai). Coba tile lain"
-        return
+        return nil, "Gagal menyelaraskan posisi / arah di tile ini (tengah tile atau hadap tidak tercapai). Coba tile lain"
     end
-    P.DropPoint = { x = x, y = y, face = face, world = w.name }
+    return x, y, face
+end
+
+local function markDropPoint()
+    local x, y, face = readMark(true)
+    if not x then P.Status = tostring(y) return end
+    P.DropPoint = { x = x, y = y, face = face, world = Refs.World.name }
     G.N4TH_PlantDrop = P.DropPoint
     P.Status = ("Titik drop disimpan (%d,%d) hadap %s%s"):format(x, y, face > 0 and "kanan" or "kiri",
         solidAt(x + face, y) and " | PERINGATAN: tile depan tertutup block" or "")
+end
+
+local function markBreakPoint()
+    local x, y = readMark(false)
+    if not x then P.Status = tostring(y) return end
+    P.BreakPoint = { x = x, y = y, world = Refs.World.name }
+    G.N4TH_PlantBreak = P.BreakPoint
+    P.Status = ("Posisi break disimpan (%d,%d)"):format(x, y)
 end
 
 ---------------------------------------------------------------------
@@ -1728,18 +1754,26 @@ local function inDropZone(d)
     return abs(d.x - fx) <= 3 and d.y >= p.y - 3 and d.y <= p.y + 10
 end
 
-local function freshDrops(blocks, now)
+-- drop yang memenuhi syarat dasar + filter(d). includeUnarmed = ikut hitung drop buangan sendiri
+-- yang belum boleh dipungut (aturan game).
+local function matchDrops(filter, now, includeUnarmed)
     local out, list = {}, Drops.list
-    if not list or not Snap then return out end
+    if not list then return out end
     for _, d in ipairs(list) do
         if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
-            and d.uid ~= nil and not Snap.uids[d.uid] and not d.taking and d.armed ~= false
-            and isHarvestDrop(d, blocks) and not inDropZone(d)
-            and not (CSkip[d.uid] and now < CSkip[d.uid]) then
+            and d.uid ~= nil and not d.taking and (includeUnarmed or d.armed ~= false)
+            and not (CSkip[d.uid] and now < CSkip[d.uid]) and filter(d) then
             out[#out + 1] = d
         end
     end
     return out
+end
+
+-- drop hasil panen BARU: tidak ada di catatan Snap, blok/seed, bukan di sekitar titik drop
+local function freshFilter(blocks)
+    return function(d)
+        return Snap ~= nil and not Snap.uids[d.uid] and isHarvestDrop(d, blocks) and not inDropZone(d)
+    end
 end
 
 -- tile tempat berdiri supaya badan menyentuh drop (drop yang masih jatuh: cari lantai di bawahnya)
@@ -1761,33 +1795,38 @@ local function blockFull(blocks)
     return false
 end
 
--- Ambil drop hasil panen sampai blok penuh (200) atau tidak ada lagi. true kalau sempat berjalan.
-local function collectHarvest()
-    if not findDropList() then P.Status = "Daftar drop game tidak ketemu; ambil drop dilewati" return false end
-    if not Snap or not Snap.ok then P.Status = "Daftar drop lama belum tercatat; ambil drop dilewati (aman)" return false end
-    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia; ambil drop dilewati" return false end
-    local blocks = harvestBlocks()
-    local t0, empty = os.clock(), 0
-    local maxSec = P.Config.CollectMaxSec or 180
-    P.Status = "Panen selesai: menunggu drop jatuh..."
-    task.wait(1.0)
+-- Pengambil drop umum. opts: filter(d), full() -> berhenti kalau true, maxSec, label, emptyRounds,
+-- waitPending (tunggu drop buangan sendiri jadi bisa dipungut). Hasil: true, alasan  /  false, pesan
+local function collectLoop(opts)
+    if not findDropList() then return false, "daftar drop game tidak ketemu" end
+    if not hookInput() then return false, "WorldMenu.isDown tidak tersedia" end
+    local t0, empty, pendingSince = os.clock(), 0, nil
+    local maxSec = opts.maxSec or 60
+    local label = opts.label or "Ambil drop"
+    local result = "waktu habis"
     MoveCond = live
     Input.active = true
     while live() and os.clock() - t0 < maxSec do
-        if blockFull(blocks) then P.Status = "Blok penuh (200): respawn..." break end
+        if opts.full and opts.full() then result = "penuh" break end
         local now = os.clock()
         local s = playerState()
         if not s or s.dead then
             task.wait(0.3)
         else
             findDropList()
-            local fresh = freshDrops(blocks, now)
+            local fresh = matchDrops(opts.filter, now, false)
             if #fresh == 0 then
-                empty = empty + 1
-                if empty >= 3 then P.Status = "Semua drop hasil panen sudah diambil" break end
-                task.wait(0.5)
+                if opts.waitPending and (not pendingSince or now - pendingSince < 6)
+                    and #matchDrops(opts.filter, now, true) > 0 then
+                    pendingSince = pendingSince or now
+                    task.wait(0.3)
+                else
+                    empty = empty + 1
+                    if empty >= (opts.emptyRounds or 3) then result = "habis" break end
+                    task.wait(0.5)
+                end
             else
-                empty = 0
+                empty, pendingSince = 0, nil
                 local cy = s.y - 0.475
                 table.sort(fresh, function(a, b)
                     return abs(a.x - s.x) + abs(a.y - cy) < abs(b.x - s.x) + abs(b.y - cy)
@@ -1815,7 +1854,7 @@ local function collectHarvest()
                         if not tx then
                             CSkip[d.uid] = os.clock() + 15
                         else
-                            P.Status = ("Ambil drop %s (%d,%d), sisa %d"):format(itemName(d.id), tx, ty, #fresh)
+                            P.Status = ("%s: %s (%d,%d), sisa %d"):format(label, itemName(d.id), tx, ty, #fresh)
                             local ok = walkToTile(tx, ty, 15)
                             if live() then
                                 task.wait(0.25) -- game memungut sendiri saat badan menyentuh
@@ -1830,7 +1869,7 @@ local function collectHarvest()
                 elseif not took then
                     task.wait(0.2)
                 end
-                if took then P.Status = ("Ambil drop hasil panen: diambil %d"):format(P.Collected) end
+                if took then P.Status = ("%s: diambil %d"):format(label, P.Collected) end
                 task.wait(0.05)
             end
         end
@@ -1838,12 +1877,28 @@ local function collectHarvest()
     releaseInput()
     Input.active = false
     MoveCond = live
+    return true, result
+end
+
+-- Ambil drop hasil panen sampai blok penuh (200) atau tidak ada lagi.
+local function collectHarvest()
+    if not Snap or not Snap.ok then P.Status = "Daftar drop lama belum tercatat; ambil drop dilewati (aman)" return false end
+    local blocks = harvestBlocks()
+    P.Status = "Panen selesai: menunggu drop jatuh..."
+    task.wait(1.0)
+    local ok, result = collectLoop({
+        filter = freshFilter(blocks), full = function() return blockFull(blocks) end,
+        maxSec = P.Config.CollectMaxSec or 180, label = "Ambil drop hasil panen",
+    })
+    if not ok then P.Status = tostring(result) .. "; ambil drop dilewati" return false end
+    if result == "penuh" then P.Status = "Blok penuh (200): respawn..."
+    elseif result == "habis" then P.Status = "Semua drop hasil panen sudah diambil" end
     return true
 end
 
 -- Pergi ke titik drop, jatuhkan blok yang penuh.
-local function doDrop()
-    local items = dropList()
+local function doDrop(limitArg)
+    local items = dropList(limitArg)
     if #items == 0 then return end
     local s = playerState()
     if not s or s.dead then return end
@@ -2138,6 +2193,248 @@ local function harvestStep(s)
     return "work"
 end
 
+---------------------------------------------------------------------
+-- FASE BREAK (port Auto Farm referensi): setelah drop di titik drop, jalan ke posisi break, lalu
+-- place + break di grid tile. Blok habis -> isi ulang dari titik drop. Selesai kalau stok di titik drop habis.
+---------------------------------------------------------------------
+local PlacedAt, BreakSkip = {}, {}
+
+local function breakReady()
+    local bp = P.BreakPoint
+    if type(bp) ~= "table" or not Refs.World or bp.world ~= Refs.World.name then
+        return false, "posisi break belum diatur (tekan Set posisi break)"
+    end
+    if next(P.Grid) == nil then return false, "grid tile belum dipilih" end
+    if not Refs.Punch then return false, "fungsi pukul belum terbaca" end
+    return true
+end
+
+-- tile grid mutlak = posisi break + offset (selalu dihitung dari posisi break, bukan posisi karakter)
+local function gridTiles()
+    local bp, out = P.BreakPoint, {}
+    for key in pairs(P.Grid) do
+        local dx, dy = string.match(key, "^(-?%d+),(-?%d+)$")
+        if dx then out[#out + 1] = { x = bp.x + tonumber(dx), y = bp.y + tonumber(dy), dx = tonumber(dx), dy = tonumber(dy) } end
+    end
+    table.sort(out, function(a, b)
+        if a.dy ~= b.dy then return a.dy < b.dy end
+        return a.dx < b.dx
+    end)
+    return out
+end
+
+-- drop hasil break jatuh ke bawah tile: area ikut kolom di bawah tile (maks 8 tile)
+local function inGridArea(d, tiles)
+    for _, t in ipairs(tiles) do
+        if d.x >= t.x - 0.9 and d.x < t.x + 1.9 and d.y >= t.y - 0.9 and d.y < t.y + 1.9 + 8 then return true end
+    end
+    return false
+end
+
+local function gridFilter(blockId, tiles)
+    return function(d)
+        if d.id == 112 or inDropZone(d) then return false end
+        local it = ItemDB[d.id]
+        return (d.id == blockId or (type(it) == "table" and it.kind == "seed")) and inGridArea(d, tiles)
+    end
+end
+
+-- ambil cepat drop yang sudah dekat (tanpa jalan)
+local function quickTake(filter)
+    local s = playerState()
+    if not s or s.dead then return 0 end
+    local cy, n = s.y - 0.475, 0
+    for _, d in ipairs(matchDrops(filter, os.clock(), false)) do
+        if abs(d.x - s.x) <= 3.5 and abs(d.y - cy) <= 3.5 and (d.failN or 0) < 3 then
+            DropFail[d.uid] = nil
+            if takeDrop(d) then n = n + 1 end
+        end
+    end
+    return n
+end
+
+-- block yang dipakai fase break = blok hasil panen: yang masih ada di inventori, atau stok di titik drop
+local function pickBreakBlock()
+    local blocks, best = harvestBlocks(), nil
+    for b in pairs(blocks) do
+        if invCount(b) > 0 and (not best or b < best) then best = b end
+    end
+    if best then return best end
+    if dropPointOk() and findDropList() then
+        for _, d in ipairs(Drops.list or {}) do
+            if type(d) == "table" and blocks[d.id] and (d.n or 0) > 0 and type(d.x) == "number"
+                and type(d.y) == "number" and inDropZone(d) and (not best or d.id < best) then
+                best = d.id
+            end
+        end
+    end
+    return best
+end
+
+-- balik persis ke posisi break (tile sama + tengah tile)
+local function breakHome(cond)
+    local bp = P.BreakPoint
+    if not bp then return false end
+    if dropCentered(bp.x, bp.y) then return true end
+    if not hookInput() then return false end
+    local s = playerState()
+    if not s or s.dead then return false end
+    local ok = true
+    if not (floor(s.x) == bp.x and floor(s.y - 0.475) == bp.y and s.grounded) then
+        local prev = MoveCond
+        MoveCond = cond
+        Input.active = true
+        ok = walkToTile(bp.x, bp.y, 45, cond)
+        MoveCond = prev
+    end
+    if ok then
+        for _ = 1, 2 do
+            if alignDrop(bp.x, bp.y, nil, cond) then break end
+        end
+    end
+    releaseInput()
+    Input.active = false
+    return dropCentered(bp.x, bp.y)
+end
+
+-- isi ulang: ambil blok dari titik drop sampai inventori penuh / stok habis. Hasil: jumlah yang didapat
+local function refillFromDrop(blockId)
+    if not dropPointOk() then return 0 end
+    local before = invCount(blockId)
+    P.Status = "Blok habis: isi ulang dari titik drop..."
+    collectLoop({
+        filter = function(d) return d.id == blockId and inDropZone(d) end,
+        full = function() return invCount(blockId) >= 200 end,
+        maxSec = 90, waitPending = true, label = "Isi ulang blok dari titik drop",
+    })
+    return invCount(blockId) - before
+end
+
+-- satu putaran: ambil sisa drop, place semua tile kosong, lalu pukul semua tile sampai pecah. true kalau ada aksi
+local function breakRound(blockId, tiles, gf)
+    local acted = false
+    local R = reach()
+    local first = playerState()
+    if not first or first.dead then return false end
+    quickTake(gf)
+    -- 1) place
+    for _, t in ipairs(tiles) do
+        if not live() then break end
+        local cur = playerState()
+        if not cur or cur.dead or invCount(blockId) <= 0 then break end
+        local key = t.x .. "," .. t.y
+        if fgIdAt(t.x, t.y) == 0 and stateReaches(cur, t.x, t.y, R) and canWorkAt(t.x, t.y)
+            and not (BreakSkip[key] and os.clock() < BreakSkip[key]) then
+            if sendSetTile(t.x, t.y, blockId) then
+                pcall(function() Refs.Inv:remove(blockId, 1) end)
+                PlacedAt[key] = os.clock()
+                P.Placed = P.Placed + 1
+                acted = true
+                P.Status = ("Place %s (%d,%d)"):format(itemName(blockId), t.x, t.y)
+                task.wait(max(P.Config.PlaceMs or 250, 140) / 1000)
+            end
+        end
+    end
+    -- 2) break (bergantian, 1 pukulan tiap jeda)
+    local active = {}
+    for _, t in ipairs(tiles) do
+        local id = fgIdAt(t.x, t.y)
+        local key = t.x .. "," .. t.y
+        if id ~= 0 and not (BreakSkip[key] and os.clock() < BreakSkip[key]) then
+            local it = ItemDB[id]
+            if not (type(it) == "table" and (it.lock or it.area or it.vend or it.display)) then
+                active[#active + 1] = { x = t.x, y = t.y, n = 0, id = id }
+            end
+        end
+    end
+    local gap = max(P.Config.BreakMs or 220, 200) / 1000
+    while live() and #active > 0 do
+        local a = table.remove(active, 1)
+        local key = a.x .. "," .. a.y
+        if fgIdAt(a.x, a.y) == a.id then
+            local placed = PlacedAt[key]
+            if placed then
+                local age = os.clock() - placed
+                if age < 0.32 then task.wait(0.32 - age) end -- game abaikan pukulan ke tile yang baru di-place
+                PlacedAt[key] = nil
+            end
+            local cur = playerState()
+            if not cur or cur.dead then break end
+            if stateReaches(cur, a.x, a.y, R) then
+                pcall(Refs.Punch, a.x, a.y, nil, nil)
+                acted = true
+                a.n = a.n + 1
+                P.Status = ("Break %s (%d,%d)"):format(itemName(a.id), a.x, a.y)
+                task.wait(gap)
+                if fgIdAt(a.x, a.y) ~= a.id then
+                    P.Broken = P.Broken + 1
+                    task.wait((P.Config.AfterBreakMs or 250) / 1000)
+                    quickTake(gf)
+                elseif a.n > 60 then
+                    BreakSkip[key] = os.clock() + 30
+                    P.Status = ("Pukulan tidak memecahkan (%d,%d), dilewati (akses lock?)"):format(a.x, a.y)
+                else
+                    active[#active + 1] = a
+                end
+            else
+                BreakSkip[key] = os.clock() + 10 -- di luar jangkauan
+            end
+        elseif a.n > 0 then
+            P.Broken = P.Broken + 1
+            quickTake(gf)
+        end
+    end
+    return acted
+end
+
+local function breakPhase()
+    local ready, why = breakReady()
+    if not ready then P.Status = "Fase break dilewati: " .. why return end
+    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia; fase break dilewati" return end
+    local tiles = gridTiles()
+    local t0, idle, homeFail, lastGf = os.clock(), 0, 0, nil
+    P.Status = "Fase break: mulai"
+    while live() and os.clock() - t0 < (P.Config.BreakMaxSec or 3600) do
+        local blockId = pickBreakBlock()
+        if not blockId then P.Status = "Fase break selesai: blok habis (stok titik drop juga habis)" break end
+        local it = ItemDB[blockId]
+        if type(it) == "table" and it.background then P.Status = "Fase break: block background tidak didukung" break end
+        local gf = gridFilter(blockId, tiles)
+        lastGf = gf
+        if invCount(blockId) <= 0 then
+            if refillFromDrop(blockId) <= 0 then
+                P.Status = "Fase break selesai: stok di titik drop habis"
+                break
+            end
+        end
+        if not breakHome(live) then
+            homeFail = homeFail + 1
+            if homeFail >= 4 then P.Status = "Gagal balik ke posisi break; fase break dihentikan" break end
+            task.wait(0.5)
+        else
+            homeFail = 0
+            local acted = breakRound(blockId, tiles, gf)
+            if live() and #matchDrops(gf, os.clock(), false) > 0 then
+                collectLoop({ filter = gf, maxSec = 10, emptyRounds = 1, label = "Ambil drop grid" })
+            end
+            if acted then
+                idle = 0
+            else
+                idle = idle + 1
+                if idle >= 3 then P.Status = "Fase break berhenti: tile grid tidak bisa dipakai (terlalu jauh / terhalang)" break end
+                task.wait(0.3)
+            end
+        end
+    end
+    -- sapu drop terakhir (seed hasil break) sebelum lanjut tanam
+    if live() and lastGf then
+        collectLoop({ filter = lastGf, maxSec = 8, emptyRounds = 2, label = "Ambil drop terakhir" })
+    end
+    releaseInput()
+    Input.active = false
+    MoveCond = live
+end
+
 -- bersihkan cache rute / skip setelah respawn
 local function resetCaches()
     table.clear(Skip)
@@ -2148,6 +2445,7 @@ local function resetCaches()
     table.clear(CSkip)
     table.clear(CTry)
     table.clear(DropFail)
+    table.clear(BreakSkip)
     Row.y, HRow.y, Reach = nil, nil, nil
 end
 
@@ -2177,6 +2475,24 @@ local function step()
     if not dropPointOk() and os.clock() - (P.DropWarnAt or 0) > 30 and #dropList() > 0 then
         P.DropWarnAt = os.clock()
         P.Status = "Blok penuh tapi titik drop belum diatur (tekan Set titik drop)"
+    end
+
+    -- pasca panen: drop SEMUA blok hasil panen ke titik drop, lalu fase break (stok diambil lagi dari titik drop)
+    if P.Post then
+        if not s.grounded then task.wait(0.05) return end
+        if P.Post == "DROP" then
+            if dropPointOk() and os.clock() >= (P.DropOffUntil or 0) and #dropList(1) > 0 then
+                doDrop(1)
+                return
+            end
+            P.Post = "BREAK"
+        end
+        if P.Post == "BREAK" then
+            breakPhase()
+            P.Post = nil
+            if live() and pickSeed() then P.Phase, emptyDone = "PLANT", false end
+            return
+        end
     end
 
     local id = pickSeed()
@@ -2232,6 +2548,7 @@ local function step()
                 P.CollectDone = false
                 Snap = nil
                 resetCaches()
+                P.Post = P.Config.BreakPhase and "DROP" or nil
                 if waitSeedsAfterRespawn() then
                     P.Phase, emptyDone = "PLANT", false
                     P.Status = "Respawn selesai; mulai siklus tanam"
@@ -2318,7 +2635,7 @@ local function buildUI()
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
     local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(246, 304), UDim2.new(0, 12, 0.5, -152)
+    f.Size, f.Position = UDim2.fromOffset(246, 468), UDim2.new(0, 12, 0.5, -234)
     f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
     f.Active, f.Draggable = true, true
     f.Parent = Gui
@@ -2400,8 +2717,85 @@ local function buildUI()
         P.DropPoint, G.N4TH_PlantDrop = nil, nil
         P.Status = "Titik drop dihapus"
     end)
+    -- posisi break (fase break): berdiri di tempat break lalu klik (klik kanan = hapus)
+    local breakBtn = Instance.new("TextButton")
+    breakBtn.Size, breakBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 169)
+    breakBtn.BackgroundColor3, breakBtn.BorderSizePixel = Color3.fromRGB(60, 130, 130), 0
+    breakBtn.Font, breakBtn.TextSize, breakBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
+    breakBtn.Text, breakBtn.Parent = "Set posisi break (posisi ini)", f
+    Instance.new("UICorner", breakBtn).CornerRadius = UDim.new(0, 6)
+    breakBtn.MouseButton1Click:Connect(function()
+        if P.Marking then return end
+        P.Marking = true
+        task.spawn(function()
+            local okm, errm = pcall(markBreakPoint)
+            P.Marking = false
+            if not okm then P.Status = "Error tandai posisi break: " .. tostring(errm):sub(1, 100) end
+        end)
+    end)
+    breakBtn.MouseButton2Click:Connect(function()
+        P.BreakPoint, G.N4TH_PlantBreak = nil, nil
+        P.Status = "Posisi break dihapus"
+    end)
+    -- grid tile break: 5x5 di sekitar posisi break (P = posisi karakter), klik untuk pilih / batal
+    local gridPaint = {}
+    for dy = -2, 2 do
+        for dx = -2, 2 do
+            local cell = Instance.new("TextButton")
+            cell.Size = UDim2.fromOffset(20, 20)
+            cell.Position = UDim2.fromOffset(8 + (dx + 2) * 22, 200 + (dy + 2) * 22)
+            cell.BorderSizePixel, cell.Font, cell.TextSize = 0, Enum.Font.GothamBold, 11
+            cell.TextColor3, cell.Parent = Color3.new(1, 1, 1), f
+            if dx == 0 and dy == 0 then
+                cell.Text, cell.AutoButtonColor = "P", false
+                cell.BackgroundColor3 = Color3.fromRGB(150, 110, 40)
+            else
+                local key = dx .. "," .. dy
+                cell.Text = ""
+                local function paint()
+                    cell.BackgroundColor3 = P.Grid[key] and Color3.fromRGB(60, 110, 190) or Color3.fromRGB(55, 55, 65)
+                end
+                cell.MouseButton1Click:Connect(function()
+                    P.Grid[key] = (not P.Grid[key]) or nil
+                    paint()
+                end)
+                gridPaint[#gridPaint + 1] = paint
+                paint()
+            end
+        end
+    end
+    local function sideButton(text, y, color, cb)
+        local b = Instance.new("TextButton")
+        b.Size, b.Position = UDim2.fromOffset(112, 24), UDim2.fromOffset(126, y)
+        b.BackgroundColor3, b.BorderSizePixel = color, 0
+        b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
+        b.Text, b.Parent = text, f
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        b.MouseButton1Click:Connect(function() cb(b) end)
+        return b
+    end
+    local phaseBtn
+    local function paintPhase()
+        local on = P.Config.BreakPhase
+        phaseBtn.Text = "Fase break: " .. (on and "ON" or "OFF")
+        phaseBtn.BackgroundColor3 = on and Color3.fromRGB(60, 110, 190) or Color3.fromRGB(70, 70, 80)
+    end
+    phaseBtn = sideButton("Fase break", 200, Color3.fromRGB(60, 110, 190), function()
+        P.Config.BreakPhase = not P.Config.BreakPhase
+        paintPhase()
+    end)
+    paintPhase()
+    sideButton("Reset grid", 229, Color3.fromRGB(120, 70, 70), function()
+        table.clear(P.Grid)
+        for _, paint in ipairs(gridPaint) do paint() end
+    end)
+    local gridInfo = Instance.new("TextLabel")
+    gridInfo.Size, gridInfo.Position = UDim2.fromOffset(112, 54), UDim2.fromOffset(126, 258)
+    gridInfo.BackgroundTransparency, gridInfo.TextXAlignment, gridInfo.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+    gridInfo.Font, gridInfo.TextSize, gridInfo.TextColor3, gridInfo.TextWrapped = Enum.Font.Gotham, 11, Color3.fromRGB(170, 175, 190), true
+    gridInfo.Text, gridInfo.Parent = "", f
     local updateBtn = Instance.new("TextButton")
-    updateBtn.Size, updateBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 169)
+    updateBtn.Size, updateBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 315)
     updateBtn.BackgroundColor3, updateBtn.BorderSizePixel = Color3.fromRGB(65, 95, 150), 0
     updateBtn.Font, updateBtn.TextSize, updateBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
     updateBtn.Text, updateBtn.Parent = "REFRESH / UPDATE GITHUB", f
@@ -2421,7 +2815,7 @@ local function buildUI()
             if not okUpdate then warn("[n4th-plant] " .. tostring(message)) end
         end)
     end)
-    info.Size, info.Position = UDim2.new(1, -16, 0, 96), UDim2.fromOffset(8, 200)
+    info.Size, info.Position = UDim2.new(1, -16, 0, 112), UDim2.fromOffset(8, 346)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
@@ -2437,7 +2831,11 @@ local function buildUI()
             local bid = blockOfSeed(sid)
             local blk = bid and (("%s x%d/%d"):format(itemName(bid), invCount(bid), P.Config.DropAt)) or "-"
             dropBtn.Text = dropPointOk() and ("Titik drop (%d,%d) hadap %s - klik: ganti"):format(P.DropPoint.x, P.DropPoint.y, (P.DropPoint.face or 1) < 0 and "kiri" or "kanan") or "Set titik drop (posisi + arah hadap)"
-            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d | diambil: %d\nUpdate: %s"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected, P.UpdateStatus)
+            breakBtn.Text = (type(P.BreakPoint) == "table") and ("Posisi break (%d,%d) - klik: ganti"):format(P.BreakPoint.x, P.BreakPoint.y) or "Set posisi break (posisi ini)"
+            local gridN = 0
+            for _ in pairs(P.Grid) do gridN = gridN + 1 end
+            gridInfo.Text = ("Tile grid: %d\nBreak: %d\nPlace: %d"):format(gridN, P.Broken, P.Placed)
+            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d | diambil: %d\nUpdate: %s"):format(P.Status, P.Post or P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected, P.UpdateStatus)
             task.wait(0.25)
         end
     end)
