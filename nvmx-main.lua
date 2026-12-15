@@ -1,7 +1,9 @@
 -- n4th-plant.lua | TAHAP 1: Auto Plant + respawn otomatis kalau seed habis
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
---   * Tanam seed di tile kosong yang terjangkau dari posisi karakter (belum ada gerakan, itu tahap berikutnya)
+--   * Lari menyusuri 1 baris (tombol buatan lewat WorldMenu.isDown) dan tanam SAMBIL berjalan,
+--     hanya di atas Dirt / Wooden Platform (bisa diatur), seed bisa dipilih lewat tombol di panel
+--   * Belum ada pindah baris (A*), itu tahap berikutnya
 --   * Seed habis -> respawn lewat handler tombol Respawn (tanpa klik menu), lalu lanjut tanam
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
@@ -12,10 +14,13 @@ local P = {
     Running = false,
     Planted = 0,
     Respawns = 0,
+    Harvested = 0,
+    Phase = "PLANT",
     Status = "Menyiapkan...",
     Config = {
         SeedId = nil,          -- nil = pakai seed pertama yang ada di inventori
-        PlantMs = 250,         -- jeda tiap tanam (minimal 140)
+        PlantMs = 250,
+        HarvestMs = 350,         -- jeda tiap tanam (minimal 140)
         RespawnRetrySec = 60,  -- seed masih kosong setelah respawn: ulangi respawn tiap sekian detik
         AutoStart = false,
         GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
@@ -55,7 +60,7 @@ end
 ---------------------------------------------------------------------
 -- CARI DATA & FUNGSI GAME (getgc)
 ---------------------------------------------------------------------
-local Refs = {}   -- World, Inv, State, Hud, SetTile, Net
+local Refs = {}   -- World, Inv, State, Hud, SetTile, Net, Punch, Trees
 local ItemDB = {}
 
 local function consts(fn)
@@ -151,6 +156,23 @@ function isSetTileFn(fn)
     return a and b and c
 end
 
+-- Fungsi pukul game, mengikuti pengenal dari n4th-main.lua.
+local function isPunchFn(fn)
+    if type(fn) ~= "function" then return false end
+    local c = consts(fn)
+    local vend, mark, evt, miss, build, fg, bg = false, false, false, false, false, false, false
+    for _, v in pairs(c) do
+        if type(v) == "string" then
+            local low = v:lower()
+            if low:find("vending", 1, true) and (low:find("empty", 1, true) or low:find("first", 1, true)) then vend = true end
+            if v == "newCrack" or v == "HarvestProvider" or low:find("crack", 1, true) then mark = true end
+            if v == "punchEvent" then evt = true elseif v == "punch_miss" then miss = true
+            elseif v == "mayBuild" then build = true elseif v == "fg" then fg = true elseif v == "bg" then bg = true end
+        end
+    end
+    return (vend and mark) or (evt and miss and build and fg and bg)
+end
+
 local function scanGame()
     if type(getgc_) ~= "function" then return false, "executor tidak punya getgc()" end
     local ok, objects = pcall(getgc_, true)
@@ -177,7 +199,8 @@ local function scanGame()
             if not Refs.Menu then local o, y = pcall(isMenu, v) if o and y then Refs.Menu = v end end
             local o, n = pcall(itemDbSize, v)
             if o and n > bestN then bestDb, bestN = v, n end
-        elseif tv == "function" and not Refs.SetTile and v ~= isSetTileFn then
+        elseif tv == "function" and (not Refs.SetTile or not Refs.Punch) and v ~= isSetTileFn and v ~= isPunchFn then
+            if not Refs.Punch and isPunchFn(v) then Refs.Punch = v end
             local own = false
             if isexecutorclosure then
                 local o, r = pcall(isexecutorclosure, v)
@@ -189,6 +212,68 @@ local function scanGame()
     end
     if bestDb then ItemDB = bestDb end
     return Refs.World ~= nil and Refs.Inv ~= nil and Refs.State ~= nil and Refs.Menu ~= nil and bestDb ~= nil
+end
+
+-- Data pohon: [y * worldWidth + x] = { p = waktu tanam server }.
+-- Struktur ini diambil dari fungsi World.tileChanged, sama seperti referensi utama.
+local function findTreeRefs()
+    Refs.Trees = nil
+    local w = Refs.World
+    if not w then return false end
+    local function readUps(fn)
+        return upvalues(fn)
+    end
+    for _, name in ipairs({ "tileChanged", "treeChanged", "setTree" }) do
+        local root = rawget(w, name)
+        if type(root) == "function" then
+            local roots = readUps(root)
+            local tables = {}
+            for _, u in pairs(roots) do if type(u) == "table" and u ~= w then tables[u] = true end end
+            for _, u in pairs(roots) do
+                if type(u) == "function" then
+                    for _, v in pairs(readUps(u)) do
+                        if type(v) == "table" and tables[v] then Refs.Trees = v return true end
+                    end
+                end
+            end
+            for t in pairs(tables) do
+                local n, good = 0, true
+                for k, v in pairs(t) do
+                    n = n + 1
+                    if type(k) ~= "number" or (type(v) ~= "table" and type(v) ~= "number") then good = false break end
+                    if n >= 4 then break end
+                end
+                if good then Refs.Trees = t return true end
+            end
+        end
+    end
+    -- Fallback: temukan tabel pohon dari GC berdasarkan timestamp server.
+    local now = workspace:GetServerTimeNow()
+    if type(getgc_) == "function" then
+        local ok, objects = pcall(getgc_, true)
+        if ok and type(objects) == "table" then
+            for _, t in pairs(objects) do
+                if type(t) == "table" and t ~= w and rawget(t, "fg") == nil then
+                    local n, hits = 0, 0
+                    for k, v in pairs(t) do
+                        n = n + 1
+                        if type(k) == "number" and type(v) == "table" and type(v.p) == "number" and abs(v.p-now) < 86400*90 then hits = hits + 1 end
+                        if n > 40 then break end
+                    end
+                    if hits > 0 then Refs.Trees = t return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function treeEntry(x, y)
+    local w, t = Refs.World, Refs.Trees
+    if not w or not t then return nil end
+    local e = t[y * w.w + x]
+    if type(e) == "number" then return { p = e } end
+    return type(e) == "table" and e or nil
 end
 
 ---------------------------------------------------------------------
@@ -632,34 +717,143 @@ local function sweepRow(s, id)
     if planted == 0 then task.wait(0.5) end
 end
 
+-- Panen berurutan di baris karakter. Pohon hanya dipukul bila waktu server
+-- sudah melewati waktu tanam + durasi grow dari ItemDB.
+local function harvestSweep(s)
+    if not Refs.Trees and not findTreeRefs() then
+        P.Status = "Data pohon belum terbaca; harvest ditahan"
+        task.wait(2)
+        return
+    end
+    if not Refs.Punch then
+        P.Status = "Fungsi pukul belum terbaca; harvest ditahan"
+        task.wait(2)
+        return
+    end
+    local w = Refs.World
+    local y, sx = floor(s.y - 0.475), floor(s.x)
+    local lo, hi = sx, sx
+    while standable(lo - 1, y) do lo = lo - 1 end
+    while standable(hi + 1, y) do hi = hi + 1 end
+    local now = workspace:GetServerTimeNow()
+    local list, nextReady = {}, nil
+    for x = lo, hi do
+        local id = fgIdAt(x, y)
+        local item = ItemDB[id]
+        if id ~= 0 and type(item) == "table" and item.kind == "seed" then
+            local entry = treeEntry(x, y)
+            if entry and type(entry.p) == "number" then
+                local readyAt = entry.p + (item.grow or 0)
+                if now >= readyAt then list[#list+1] = {x=x,y=y,id=id,key=x..","..y}
+                elseif not nextReady or readyAt < nextReady then nextReady = readyAt end
+            end
+        end
+    end
+    table.sort(list, function(a,b) return a.x < b.x end)
+    if #list == 0 then
+        if nextReady then
+            P.Status = ("Menunggu pohon matang (%ds)"):format(max(0, math.ceil(nextReady-now)))
+        else
+            P.Status = "Menunggu data pohon / pohon di baris ini"
+        end
+        task.wait(2)
+        return
+    end
+    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia" task.wait(1) return end
+    local R, done = reach(), {}
+    local active = true
+    task.spawn(function()
+        while active and live() do
+            local cur = playerState()
+            if cur and not cur.dead then
+                local target, dist
+                for _, t in ipairs(list) do
+                    if not done[t.key] and fgIdAt(t.x,t.y) == t.id and stateReaches(cur,t.x,t.y,R) then
+                        local d = abs(t.x + 0.5-cur.x)
+                        if not dist or d < dist then target,dist=t,d end
+                    end
+                end
+                if target then
+                    done[target.key] = true
+                    local before = fgIdAt(target.x,target.y)
+                    local ok = pcall(Refs.Punch, target.x, target.y, nil, nil)
+                    if ok then
+                        local deadline = os.clock()+1.2
+                        repeat task.wait(0.05) until not live() or fgIdAt(target.x,target.y) ~= before or os.clock() >= deadline
+                        if fgIdAt(target.x,target.y) ~= before then
+                            P.Harvested = P.Harvested + 1
+                            P.Status = ("Panen %s (%d,%d)"):format(itemName(target.id),target.x,target.y)
+                        else
+                            P.Status = ("Pohon belum berhasil dipanen (%d,%d)"):format(target.x,target.y)
+                        end
+                    end
+                    task.wait(max(P.Config.HarvestMs or 350, 180)/1000)
+                else task.wait() end
+            else task.wait(0.05) end
+        end
+    end)
+    local near, far = lo, hi
+    if abs(sx-hi) < abs(sx-lo) then near,far=hi,lo end
+    P.Status = ("Panen baris y %d: %d pohon"):format(y,#list)
+    Input.active = true
+    for _, tx in ipairs({near,far}) do
+        if not live() then break end
+        if not walkTo(tx+0.5,y,function() return live() end) then break end
+    end
+    releaseInput(); Input.active=false
+    task.wait(0.25); active=false
+end
+
 local function step()
     local w = Refs.World
     local s = playerState()
     if not w or not s or s.dead then P.Status = "Menunggu karakter / world..." task.wait(0.3) return end
 
     local id = pickSeed()
-    if not id then
-        -- seed habis -> respawn (sekali per kondisi habis; ulangi tiap RespawnRetrySec kalau masih kosong)
-        if not emptyDone or os.clock() - lastRespawn > P.Config.RespawnRetrySec then
+    if P.Phase == "PLANT" then
+        if id then
+            emptyDone = false
+            if not s.grounded then task.wait(0.05) return end
+            sweepRow(s, id)
+            return
+        end
+        -- Seed habis: respawn SATU KALI untuk mengambil stok berikutnya.
+        if not emptyDone then
             emptyDone, lastRespawn = true, os.clock()
-            P.Status = "Seed habis: respawn..."
+            P.Status = "Seed habis: respawn ke spawn point..."
             if respawnAndWait(live) then
                 P.Respawns = P.Respawns + 1
-                P.Status = "Respawn selesai"
+                -- Beri waktu inventory/backpack terisi setelah spawn.
+                task.wait(1.5)
+                local stable = 0
+                for _ = 1, 8 do
+                    if pickSeed() then stable = stable + 1 else stable = 0 end
+                    if stable >= 2 then break end
+                    task.wait(0.35)
+                end
+                if pickSeed() then
+                    emptyDone = false
+                    P.Status = "Seed ditemukan setelah respawn; lanjut tanam"
+                else
+                    P.Phase = "HARVEST"
+                    P.Status = "Stok seed habis; masuk mode menunggu harvest"
+                    if not Refs.Trees then findTreeRefs() end
+                end
             else
                 P.Status = "Respawn gagal: " .. tostring(RespawnWhy or "tidak diketahui")
                 task.wait(1)
             end
         else
-            P.Status = "Seed habis, menunggu seed..."
-            task.wait(0.5)
+            -- Jangan respawn berulang saat stok sudah benar-benar habis.
+            P.Phase = "HARVEST"
         end
         return
     end
-    emptyDone = false
-
-    if not s.grounded then task.wait(0.05) return end
-    sweepRow(s, id)
+    if P.Phase == "HARVEST" then
+        if not s.grounded then task.wait(0.1) return end
+        harvestSweep(s)
+        return
+    end
 end
 
 function P.Start()
@@ -699,7 +893,7 @@ local function buildUI()
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
     local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(230, 176), UDim2.new(0, 12, 0.5, -88)
+    f.Size, f.Position = UDim2.fromOffset(230, 202), UDim2.new(0, 12, 0.5, -88)
     f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
     f.Active, f.Draggable = true, true
     f.Parent = Gui
@@ -755,7 +949,7 @@ local function buildUI()
         end
         P.Config.SeedId = nextId          -- lewat seed terakhir -> kembali ke Auto (nil)
     end)
-    info.Size, info.Position = UDim2.new(1, -16, 0, 44), UDim2.fromOffset(8, 126)
+    info.Size, info.Position = UDim2.new(1, -16, 0, 68), UDim2.fromOffset(8, 126)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
@@ -768,7 +962,7 @@ local function buildUI()
             btn.BackgroundColor3 = P.Running and Color3.fromRGB(200, 70, 70) or Color3.fromRGB(46, 160, 90)
             local sid = P.Config.SeedId
             seedBtn.Text = sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (klik untuk pilih)"
-            info.Text = ("%s\nTanam: %d | Respawn: %d"):format(P.Status, P.Planted, P.Respawns)
+            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns)
             task.wait(0.25)
         end
     end)
@@ -789,7 +983,8 @@ if not ok or not res then
     P.Status = "Data belum lengkap: " .. table.concat(missing, ", ")
     warn("[n4th-plant] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
 else
-    P.Status = "Siap. Tekan START"
+    pcall(findTreeRefs)
+    P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
     print(("[n4th-plant] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
         tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
         tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
