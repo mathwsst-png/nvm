@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.0"
+-- N4TH_VERSION = "1.5.1"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.0"
+local N4TH_VERSION = "1.5.1"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -1800,7 +1800,7 @@ end
 local function collectLoop(opts)
     if not findDropList() then return false, "daftar drop game tidak ketemu" end
     if not hookInput() then return false, "WorldMenu.isDown tidak tersedia" end
-    local t0, empty, pendingSince = os.clock(), 0, nil
+    local t0, empty, pendingSince, nudged = os.clock(), 0, nil, false
     local maxSec = opts.maxSec or 60
     local label = opts.label or "Ambil drop"
     local result = "waktu habis"
@@ -1819,6 +1819,18 @@ local function collectLoop(opts)
                 if opts.waitPending and (not pendingSince or now - pendingSince < 6)
                     and #matchDrops(opts.filter, now, true) > 0 then
                     pendingSince = pendingSince or now
+                    if not nudged and now - pendingSince > 1.5 then
+                        -- drop buangan sendiri belum aktif: menjauh beberapa tile, lalu loop ini kembali memungutnya
+                        nudged = true
+                        local pend = matchDrops(opts.filter, now, true)[1]
+                        if pend then
+                            for _, off in ipairs({ -3, 3, -4, 4 }) do
+                                local tx2, ty2 = dropStandTile({ x = floor(pend.x) + off + 0.5, y = pend.y })
+                                if tx2 and walkToTile(tx2, ty2, 8) then break end
+                            end
+                        end
+                        pendingSince = os.clock()
+                    end
                     task.wait(0.3)
                 else
                     empty = empty + 1
@@ -2490,7 +2502,15 @@ local function step()
         if P.Post == "BREAK" then
             breakPhase()
             P.Post = nil
-            if live() and pickSeed() then P.Phase, emptyDone = "PLANT", false end
+            if live() then
+                if waitSeedsAfterRespawn() then
+                    P.Phase, emptyDone = "PLANT", false
+                    P.Status = "Fase break selesai; lanjut tanam"
+                else
+                    P.Phase, emptyDone = "HARVEST", true -- tidak ada seed: tunggu di fase panen
+                    P.Status = "Fase break selesai; belum ada seed, menunggu panen"
+                end
+            end
             return
         end
     end
@@ -2549,7 +2569,10 @@ local function step()
                 Snap = nil
                 resetCaches()
                 P.Post = P.Config.BreakPhase and "DROP" or nil
-                if waitSeedsAfterRespawn() then
+                if P.Post then
+                    -- langsung jalan ke titik drop; ada / tidaknya seed ditentukan setelah fase break
+                    P.Status = "Respawn selesai: jalan ke titik drop"
+                elseif waitSeedsAfterRespawn() then
                     P.Phase, emptyDone = "PLANT", false
                     P.Status = "Respawn selesai; mulai siklus tanam"
                 else
