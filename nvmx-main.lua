@@ -6,7 +6,7 @@
 --  * Menunggu balasan server sebelum menekan lagi (bukan jeda buta), dan memblokir alat yang tidak mengubah state.
 local G = (getgenv and getgenv()) or _G
 if G.__n4thSurgery and G.__n4thSurgery.Cleanup then pcall(G.__n4thSurgery.Cleanup) end
-local S = { Version = "v7.3", Build = "2026-12-15-tutorial-order", Wide = true, Conns = {}, Log = {}, Alive = true, Start = os.clock(), PressN = 0, Texts = {}, Active = false, LastPress = -99, SrvSeq = 0 }
+local S = { Version = "v7.6", Build = "2026-12-15-triage", Wide = true, Conns = {}, Log = {}, Alive = true, Start = os.clock(), PressN = 0, Texts = {}, Active = false, LastPress = -99, SrvSeq = 0 }
 G.__n4thSurgery = S
 
 local Players = game:GetService("Players")
@@ -339,7 +339,7 @@ end)
 local Auto = { On = false, Delay = 0.3, Done = 0, Step = 0, Why = "mati" }
 S.Auto = Auto
 -- Batas pemakaian per operasi (bisa diubah di menu)
-local Cfg = { ClampBleed = 1, SpongePool = 2, MaxAntiseptic = 1, MaxPer = 2, FeverMid = 102 }
+local Cfg = { ClampBleed = 2, SpongePool = 2, MaxAntiseptic = 4, MaxPer = 2, FeverMid = 102 }
 Auto.Cfg = Cfg
 local VIM = nil
 pcall(function() VIM = game:GetService("VirtualInputManager") end)
@@ -503,10 +503,11 @@ local function capOf(t)
     if t == "antibiotics" then return 8 end
     if t == "transfusion" then return 4 end
     if t == "labkit" or t == "ultrasound" then return 1 end
+    if t == "pins" or t == "splint" then return 6 end
     return Cfg.MaxPer
 end
 -- berapa kali alat boleh "tidak mengubah apa pun" sebelum diblokir
-local STALL = { scalpel = 3, stitches = 3, pins = 1, splint = 1 }
+local STALL = { scalpel = 3, stitches = 3, pins = 2, splint = 2 }
 
 -- tanda tangan state (tanpa pool/log) untuk mendeteksi apakah tekanan tadi berpengaruh
 local function sigOf(sv)
@@ -526,6 +527,7 @@ local function decideSrv(sv, mem, st)
     end
     local status = (tostring(sv.status or ""):lower():gsub("%s", ""))
     local inc = tonumber(sv.incisions) or 0
+    if inc > 0 then mem.sawInc = true end
     local need = tonumber(sv.need) or 1
     local pool = tonumber(sv.pool) or 0
     local bleed = tonumber(sv.bleed) or 0
@@ -534,8 +536,23 @@ local function decideSrv(sv, mem, st)
     local pulse = tostring(sv.pulse or ""):lower()
     local bones = sv.bones or {}
     local fixed = sv.fixed == true
-    local preop = (inc == 0 and not fixed)
-    local pulseBad = pulse ~= "" and pulse ~= "steady" and pulse ~= "good"
+    local nb1, nb2 = tonumber(bones[1]) or 0, tonumber(bones[2]) or 0
+    local bonesLeft = (nb1 + nb2) > 0
+    -- pasien trauma (mis. "Run over by a truck") bisa fixed=true sejak awal; tulang rusak tetap perlu sayatan + Pins/Splint
+    local preop = (inc == 0 and (not fixed or bonesLeft))
+    local PULSE_OK = { steady = true, good = true, strong = true, normal = true }
+    local pulseBad = false
+    if pulse ~= "" and not PULSE_OK[pulse] then
+        for _, w in ipairs({ "weak", "faint", "thready", "irregular", "erratic", "racing", "fast", "slow", "low", "poor" }) do
+            if pulse:find(w, 1, true) then pulseBad = true break end
+        end
+        if not pulseBad and mem.seenPulse ~= pulse then
+            mem.seenPulse = pulse
+            add("AUTO nadi tidak dikenal: " .. pulse .. " (tidak di-Transfusion; kabari saya nilainya)")
+        end
+    end
+    -- teks layar "It is becoming hard to see your work." = perlu Sponge (terkonfirmasi dari screenshot)
+    local hard = st ~= nil and has(st.full or "", "hardtosee")
 
     if status ~= "unconscious" and status ~= "awake" and status ~= "comingto" and mem.seenStatus ~= status then
         mem.seenStatus = status
@@ -560,8 +577,13 @@ local function decideSrv(sv, mem, st)
     end
     local a, b, c
 
-    -- selesai = sudah di-Fix, semua sayatan tertutup, DAN demam sudah turun
-    if fixed and inc == 0 then
+    -- selesai = sudah di-Fix, sayatan 0, TIDAK ada tulang rusak, tidak berdarah, demam turun,
+    -- dan memang pernah ada sayatan di operasi ini (fixed=true saja tidak cukup)
+    if fixed and inc == 0 and not bonesLeft then
+        if not mem.sawInc then
+            return nil, "state fixed=true tapi belum pernah ada sayatan: tidak jelas selesai atau belum; berhenti (kirim log)", true
+        end
+        if bleed > 0 and can("stitches") then return "stitches", ("pendarahan %.1f"):format(bleed) end
         if temp < 99.0 then return "done", "operasi selesai" end
         a, b = feverTool(99.0)
         if a then return a, b end
@@ -579,6 +601,7 @@ local function decideSrv(sv, mem, st)
     if preop then
         -- TAHAP 1: persiapan sebelum operasi
         if (sv.diagnosis == nil or sv.diagnosis == "") and can("ultrasound") then return "ultrasound", "tahap 1: diagnosa" end
+        if hard and can("sponge") then return "sponge", "tahap 1: visibilitas rendah" end
         if dirt > 0 and can("antiseptic") then return "antiseptic", "tahap 1: bersihkan area" end
         if bleed > 0 and can("stitches") then return "stitches", ("tahap 1: pendarahan %.1f"):format(bleed) end
         a, b = feverTool(99.0)
@@ -595,7 +618,8 @@ local function decideSrv(sv, mem, st)
         if a then return a, b end
         -- Clamp tidak ada di tutorial; dipakai hanya untuk pendarahan di tengah sayatan sebelum Fix it
         if inc > 0 and bleed >= Cfg.ClampBleed and can("clamp") then return "clamp", ("pendarahan %.1f"):format(bleed) end
-        if pool >= Cfg.SpongePool and can("sponge") then return "sponge", ("pool %.1f"):format(pool) end
+        if hard and can("sponge") then return "sponge", "visibilitas rendah" end
+        if dirt > 0 and can("antiseptic") then return "antiseptic", "area tidak steril" end
         if sv.canFix then
             if dirt > 0 and can("antiseptic") then return "antiseptic", "sterilkan sekali sebelum Fix it" end
             return "fix", "tekan Fix it"
@@ -610,18 +634,19 @@ local function decideSrv(sv, mem, st)
     -- sudah Fix it, sayatan masih terbuka: TAHAP 3 tulang, TAHAP 4 jahit
     a, b = feverTool(Cfg.FeverMid)
     if a then return a, b end
-    if pool >= Cfg.SpongePool and can("sponge") then return "sponge", ("pool %.1f"):format(pool) end
+    if hard and can("sponge") then return "sponge", "visibilitas rendah" end
+    if dirt > 0 and can("antiseptic") then return "antiseptic", "area tidak steril" end
+    -- bones[1] = Broken bones, bones[2] = Shattered bones (urutan sama dengan layar). Pins: hancur -> patah; Splint: patah.
     local b1, b2 = tonumber(bones[1]) or 0, tonumber(bones[2]) or 0
-    if b1 + b2 > 0 then
-        local pinsFirst = b2 > 0 -- ASUMSI bones[2]=hancur; dikoreksi oleh teks layar bila terbaca
-        if st then
-            if has(st.full or "", "shattered") then pinsFirst = true
-            elseif has(st.full or "", "broken") then pinsFirst = false end
-        end
-        local first, second = "pins", "splint"
-        if not pinsFirst then first, second = "splint", "pins" end
-        if can(first) then return first, "tahap 3: tulang" end
-        if can(second) then return second, "tahap 3: tulang" end
+    if b2 > 0 then
+        if can("pins") then return "pins", ("tahap 3: tulang hancur (%d)"):format(b2) end
+        if inc < need and can("scalpel") then return "scalpel", ("buka akses tulang: sayatan %d/%d"):format(inc + 1, need) end
+        return nil, ("tulang hancur %d tapi Pins tidak tersedia / diblokir; berhenti"):format(b2), true
+    end
+    if b1 > 0 then
+        if can("splint") then return "splint", ("tahap 3: tulang patah (%d)"):format(b1) end
+        if inc < need and can("scalpel") then return "scalpel", ("buka akses tulang: sayatan %d/%d"):format(inc + 1, need) end
+        return nil, ("tulang patah %d tapi Splint tidak tersedia / diblokir; berhenti"):format(b1), true
     end
     if can("stitches") then return "stitches", ("tahap 4: jahit sayatan (%d tersisa)"):format(inc) end
     return nil, "Stitches tidak tersedia / diblokir", true
@@ -675,7 +700,17 @@ function Auto.step(mem)
         return mem.nostate > 60 and "stop" or "wait"
     end
 
-    if tool == "done" then Auto.Why = why return "done" end
+    if tool == "done" then
+        Auto.Why = why
+        if mem.lastWhy ~= "done" then
+            mem.lastWhy = "done"
+            local bn = sv and sv.bones or {}
+            add(("AUTO selesai karena: fixed=%s inc=%s bones=%s/%s temp=%s bleed=%s"):format(
+                sv and tostring(sv.fixed) or "?", sv and tostring(sv.incisions) or "?", tostring(bn[1]), tostring(bn[2]),
+                sv and tostring(sv.temp) or "?", sv and tostring(sv.bleed) or "?"))
+        end
+        return "done"
+    end
     if not tool then
         Auto.Why = tostring(why)
         if mem.lastWhy ~= why then
@@ -715,6 +750,11 @@ function Auto.step(mem)
     add(("AUTO #%d %s: %s | status=%s pool=%s bleed=%s dirt=%s inc=%s/%s canFix=%s"):format(
         Auto.Step, tool, why, sv and tostring(sv.status) or "?", sv and tostring(sv.pool) or "?", sv and tostring(sv.bleed) or "?",
         sv and tostring(sv.dirt) or "?", sv and tostring(sv.incisions) or "?", sv and tostring(sv.need) or "?", sv and tostring(sv.canFix) or "?"))
+    if sv then
+        local bn = sv.bones or {}
+        add(("   state: fixed=%s temp=%s pulse=%s bones=%s/%s diag=%s need=%s"):format(
+            tostring(sv.fixed), tostring(sv.temp), tostring(sv.pulse), tostring(bn[1]), tostring(bn[2]), tostring(sv.diagnosis), tostring(sv.need)))
+    end
     local seq = S.SrvSeq
     if not clickBtn(btn) then add("AUTO klik gagal untuk " .. tool) end
     -- tunggu balasan server (bukan jeda buta): keputusan berikutnya selalu dari state terbaru
@@ -846,9 +886,9 @@ if okUI and WindUI then
     atab:Slider({ Title = "Jeda setelah balasan server (detik)", Step = 0.1,
         Value = { Min = 0.1, Max = 2, Default = 0.3 }, Callback = function(v) Auto.Delay = tonumber(v) or 0.3 end })
     atab:Slider({ Title = "Maks Antiseptic per operasi", Step = 1,
-        Value = { Min = 0, Max = 3, Default = 1 }, Callback = function(v) Cfg.MaxAntiseptic = tonumber(v) or 1 end })
+        Value = { Min = 0, Max = 6, Default = 4 }, Callback = function(v) Cfg.MaxAntiseptic = tonumber(v) or 4 end })
     atab:Slider({ Title = "Clamp bila bleed >=", Step = 0.5,
-        Value = { Min = 0.5, Max = 5, Default = 1 }, Callback = function(v) Cfg.ClampBleed = tonumber(v) or 1 end })
+        Value = { Min = 0.5, Max = 5, Default = 2 }, Callback = function(v) Cfg.ClampBleed = tonumber(v) or 2 end })
     atab:Slider({ Title = "Sponge bila pool >=", Step = 0.5,
         Value = { Min = 1, Max = 4, Default = 2 }, Callback = function(v) Cfg.SpongePool = tonumber(v) or 2 end })
     task.spawn(function()
