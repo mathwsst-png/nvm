@@ -18,6 +18,9 @@ local P = {
         PlantMs = 250,         -- jeda tiap tanam (minimal 140)
         RespawnRetrySec = 60,  -- seed masih kosong setelah respawn: ulangi respawn tiap sekian detik
         AutoStart = false,
+        GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
+        PlantDirt = true,      -- Dirt (termasuk Grass)
+        PlantWood = true,      -- Wooden Platform
     },
 }
 G.N4TH_Plant = P
@@ -130,6 +133,13 @@ local function isNet(v)
         and type(punch) == "table" and type(rawget(punch, "send")) == "function"
 end
 
+-- WorldMenu: modul input game (isDown dibaca untuk tombol kiri / kanan / lompat)
+local function isMenu(v)
+    return type(rawget(v, "mount")) == "function" and type(rawget(v, "isDown")) == "function"
+        and type(rawget(v, "SKINS")) == "table" and type(rawget(v, "KEYS")) == "table"
+        and type(rawget(v, "DEFAULT_SKIN")) == "number"
+end
+
 local isSetTileFn
 function isSetTileFn(fn)
     local a, b, c = false, false, false
@@ -164,6 +174,7 @@ local function scanGame()
                 if o and y then Refs.Hud = v end
             end
             if not Refs.Net then local o, y = pcall(isNet, v) if o and y then Refs.Net = v end end
+            if not Refs.Menu then local o, y = pcall(isMenu, v) if o and y then Refs.Menu = v end end
             local o, n = pcall(itemDbSize, v)
             if o and n > bestN then bestDb, bestN = v, n end
         elseif tv == "function" and not Refs.SetTile and v ~= isSetTileFn then
@@ -177,7 +188,7 @@ local function scanGame()
         if seen % 2000 == 0 then task.wait() end
     end
     if bestDb then ItemDB = bestDb end
-    return Refs.World ~= nil and Refs.Inv ~= nil and Refs.State ~= nil and bestDb ~= nil
+    return Refs.World ~= nil and Refs.Inv ~= nil and Refs.State ~= nil and Refs.Menu ~= nil and bestDb ~= nil
 end
 
 ---------------------------------------------------------------------
@@ -222,6 +233,21 @@ local function pickSeed()
     return best
 end
 
+-- daftar id seed yang ada di inventori (urut id), untuk tombol pilih seed
+function P.seedList()
+    local out = {}
+    if Refs.Inv then
+        for _, slot in ipairs(Refs.Inv.slots) do
+            if slot.id and (slot.n or 0) > 0 then
+                local it = ItemDB[slot.id]
+                if type(it) == "table" and it.kind == "seed" and not table.find(out, slot.id) then out[#out + 1] = slot.id end
+            end
+        end
+    end
+    table.sort(out)
+    return out
+end
+
 local function hudRange(name, def)
     local f = Refs.Hud and Refs.Hud[name]
     if type(f) == "function" then
@@ -245,6 +271,19 @@ local function solidAt(x, y)
     return type(it) == "table" and it.solid == true
 end
 
+-- tanah yang boleh dipakai (dikenali dari nama item): Dirt/Grass dan/atau Wooden Platform
+local groundCache = {}
+local function groundOk(id)
+    local key = id .. (P.Config.PlantDirt and "d" or "-") .. (P.Config.PlantWood and "w" or "-")
+    local c = groundCache[key]
+    if c ~= nil then return c end
+    local n = tostring(itemName(id)):lower()
+    c = (P.Config.PlantDirt and (n:find("dirt", 1, true) ~= nil or n:find("grass", 1, true) ~= nil))
+        or (P.Config.PlantWood and n:find("wooden platform", 1, true) ~= nil) or false
+    groundCache[key] = c
+    return c
+end
+
 -- boleh tanam seed di (x,y)? tile kosong, di bawahnya tanah padat / platform (bukan seed), dan area boleh dibangun
 local function plantSpotOk(x, y, seedId)
     local w = Refs.World
@@ -255,6 +294,7 @@ local function plantSpotOk(x, y, seedId)
     local it = ItemDB[below]
     if type(it) ~= "table" or it.kind == "seed" then return false end
     if not (solidAt(x, y + 1) or it.platform) then return false end
+    if P.Config.GroundFilter and not groundOk(below) then return false end
     local ok, res = pcall(function()
         if w.areas and type(w.areas.canEdit) == "function" and not w.areas.canEdit(x, y) then return false end
         if type(w.builderOk) == "function" and not w.builderOk(x, y, true) then return false end
@@ -399,11 +439,198 @@ local function respawnAndWait(live)
 end
 
 ---------------------------------------------------------------------
+-- GERAK: tombol buatan lewat WorldMenu.isDown, lari menyusuri 1 baris
+---------------------------------------------------------------------
+local Input = { active = false, left = false, right = false, jump = false, down = false }
+local OrigIsDown
+
+local function isDownWrapper(saved, key, ...)
+    if Input.active then
+        if key == "keyLeft" then return Input.left end
+        if key == "keyRight" then return Input.right end
+        if key == "keyJump" then return Input.jump end
+        if key == "keyDown" then return Input.down end
+    end
+    return OrigIsDown(saved, key, ...)
+end
+
+local function hookInput()
+    if OrigIsDown then return true end
+    local m = Refs.Menu
+    if m and type(rawget(m, "isDown")) == "function" then
+        OrigIsDown = rawget(m, "isDown")
+        m.isDown = isDownWrapper
+        return true
+    end
+    return false
+end
+
+local function unhookInput()
+    local m = Refs.Menu
+    if m and OrigIsDown and rawget(m, "isDown") == isDownWrapper then m.isDown = OrigIsDown end
+    OrigIsDown = nil
+end
+
+local function releaseInput()
+    Input.left, Input.right, Input.jump, Input.down = false, false, false, false
+end
+
+-- jalan ke targetX, lepas tombol saat cukup dekat untuk berhenti
+local function steerX(s, targetX, tol)
+    local dx = targetX - s.x
+    local vx = s.vx or 0
+    local decel = s.grounded and 48 or 17
+    local dir = 0
+    if abs(dx) > tol then
+        dir = dx > 0 and 1 or -1
+        if vx * dir > 0 and (vx * vx) / (2 * decel) >= abs(dx) - tol * 0.5 then dir = 0 end
+    end
+    Input.left = dir < 0
+    Input.right = dir > 0
+end
+
+local function hazardAt(x, y)
+    local it = ItemDB[fgIdAt(x, y)]
+    return type(it) == "table" and (it.deadly or it.hurts or it.laser) and true or false
+end
+
+-- tile (x,y) bisa diinjak & dilewati: kosong (bukan block padat / bahaya) dan ada pijakan aman di bawahnya
+local function standable(x, y)
+    local w = Refs.World
+    if x < 0 or x >= w.w or y < 0 or y + 1 >= w.h then return false end
+    if solidAt(x, y) or hazardAt(x, y) or hazardAt(x, y + 1) then return false end
+    local below = ItemDB[fgIdAt(x, y + 1)]
+    return type(below) == "table" and (below.solid == true or below.platform == true)
+end
+
+-- Jalan sampai berdiri di tengah tile cx. true kalau sampai.
+local function walkTo(cx, y, cond)
+    local s0 = playerState()
+    if not s0 then return false end
+    local limit = 2 + abs(cx - s0.x) * 0.5
+    local t0, lastX, lastT = os.clock(), s0.x, os.clock()
+    while cond() do
+        task.wait()
+        local s = playerState()
+        if not s or s.dead then return false end
+        if s.grounded and floor(s.y - 0.475) ~= y then return false end -- jatuh / naik ke baris lain
+        local dx = cx - s.x
+        if abs(dx) > 1.2 then
+            Input.left, Input.right = dx < 0, dx > 0   -- lari penuh
+        else
+            steerX(s, cx, 0.1)
+        end
+        if abs(dx) <= 0.3 and s.grounded and abs(s.vx or 0) < 2 then
+            Input.left, Input.right = false, false
+            return true
+        end
+        if os.clock() - lastT > 1.2 then                -- macet (tersangkut block)
+            if abs(s.x - lastX) < 0.2 then return false end
+            lastX, lastT = s.x, os.clock()
+        end
+        if os.clock() - t0 > limit then return false end
+    end
+    return false
+end
+
+---------------------------------------------------------------------
 -- AUTO PLANT
 ---------------------------------------------------------------------
 local lastRespawn, emptyDone = 0, false
+local Skip = {}   -- ["x,y"] = waktu habis
 
 local function live() return alive() and P.Running end
+
+-- Lari menyusuri baris tempat karakter berdiri dan tanam semua tile yang terjangkau SAMBIL berjalan.
+local function sweepRow(s, id)
+    local w = Refs.World
+    local y = floor(s.y - 0.475)
+    local sx = floor(s.x)
+    if not standable(sx, y) then
+        P.Status = "Berdiri di atas tanah dulu (tile ini tidak bisa diinjak)"
+        task.wait(0.5)
+        return
+    end
+    -- bagian baris yang menyambung dan bisa dilewati, sekitar posisi karakter
+    local lo, hi = sx, sx
+    while standable(lo - 1, y) do lo = lo - 1 end
+    while standable(hi + 1, y) do hi = hi + 1 end
+
+    -- semua tile tanam di bagian itu
+    local list, pLo, pHi = {}, math.huge, -math.huge
+    local now = os.clock()
+    for x = lo, hi do
+        local key = x .. "," .. y
+        if (not Skip[key] or Skip[key] < now) and plantSpotOk(x, y, id) then
+            list[#list + 1] = { x = x, y = y, key = key }
+            if x < pLo then pLo = x end
+            if x > pHi then pHi = x end
+        end
+    end
+    if #list == 0 then
+        P.Status = ("Baris y %d penuh / tidak ada tempat tanam (x %d..%d)"):format(y, lo, hi)
+        task.wait(0.5)
+        return
+    end
+
+    if not hookInput() then
+        P.Status = "WorldMenu.isDown tidak ketemu: tidak bisa berjalan"
+        task.wait(1)
+        return
+    end
+
+    -- penanam berjalan paralel dengan gerakan: tiap tile yang masuk jangkauan langsung ditanam
+    local R = reach()
+    local active, done = true, {}
+    task.spawn(function()
+        while active and live() do
+            local cur = playerState()
+            if cur and not cur.dead then
+                local sid = pickSeed()
+                local bt, bd
+                if sid then
+                    for _, t in ipairs(list) do
+                        if not done[t.key] and stateReaches(cur, t.x, t.y, R) and fgIdAt(t.x, t.y) == 0 then
+                            local d = abs(t.x + 0.5 - cur.x)
+                            if not bd or d < bd then bt, bd = t, d end
+                        end
+                    end
+                end
+                if bt then
+                    done[bt.key] = true
+                    plantSeed(bt.x, bt.y, sid)
+                    task.wait(max(P.Config.PlantMs, 140) / 1000)
+                else
+                    task.wait()
+                end
+            else
+                task.wait(0.05)
+            end
+        end
+    end)
+
+    -- lari: ke ujung terdekat dulu, lalu terus ke ujung lainnya
+    local near, far = pLo, pHi
+    if abs(sx - pHi) < abs(sx - pLo) then near, far = pHi, pLo end
+    P.Status = ("Lari tanam baris y %d: x %d -> %d (%d tempat)"):format(y, near, far, #list)
+    Input.active = true
+    local function cond() return live() and pickSeed() ~= nil end
+    for _, tx in ipairs({ near, far }) do
+        if not cond() then break end
+        if not walkTo(tx + 0.5, y, cond) then break end
+    end
+    releaseInput()
+    Input.active = false
+    task.wait(max(P.Config.PlantMs, 140) / 1000 + 0.1) -- tile terakhir sempat ditanam
+    active = false
+
+    -- tile yang tidak sempat ditanam dilewati sebentar supaya tidak mengulang tanpa henti
+    local planted = 0
+    for _, t in ipairs(list) do
+        if done[t.key] then planted = planted + 1 else Skip[t.key] = os.clock() + 20 end
+    end
+    if planted == 0 then task.wait(0.5) end
+end
 
 local function step()
     local w = Refs.World
@@ -432,22 +659,7 @@ local function step()
     emptyDone = false
 
     if not s.grounded then task.wait(0.05) return end
-
-    -- tile kosong terjangkau, paling dekat dulu
-    local R = reach()
-    local cx, cy = s.x, s.y - 0.475
-    local best, bestD
-    for ty = max(0, floor(cy - R - 0.5)), min(floor(cy + R + 0.5), w.h - 1) do
-        for tx = max(0, floor(s.x - R - 0.5)), min(floor(s.x + R + 0.5), w.w - 1) do
-            if stateReaches(s, tx, ty, R) and fgIdAt(tx, ty) == 0 and plantSpotOk(tx, ty, id) then
-                local d = abs(tx + 0.5 - s.x) + abs(ty + 0.5 - cy) * 0.5
-                if not bestD or d < bestD then best, bestD = { x = tx, y = ty }, d end
-            end
-        end
-    end
-    if not best then P.Status = "Tidak ada tile tanam terjangkau" task.wait(0.3) return end
-    plantSeed(best.x, best.y, id)
-    task.wait(max(P.Config.PlantMs, 140) / 1000)
+    sweepRow(s, id)
 end
 
 function P.Start()
@@ -459,6 +671,8 @@ function P.Start()
             local ok, err = pcall(step)
             if not ok then P.Status = "Error: " .. tostring(err):sub(1, 120) warn("[n4th-plant] " .. tostring(err)) task.wait(1) end
         end
+        releaseInput()
+        Input.active = false
         if alive() then P.Status = "Berhenti" end
     end)
 end
@@ -471,6 +685,9 @@ function P.Stop() P.Running = false end
 local Gui
 function P.Cleanup()
     P.Running = false
+    releaseInput()
+    Input.active = false
+    unhookInput()
     if G.N4TH_Plant == P then G.N4TH_Plant = nil end
     if Gui then pcall(function() Gui:Destroy() end) end
 end
@@ -482,7 +699,7 @@ local function buildUI()
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
     local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(230, 112), UDim2.new(0, 12, 0.5, -56)
+    f.Size, f.Position = UDim2.fromOffset(230, 176), UDim2.new(0, 12, 0.5, -88)
     f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
     f.Active, f.Draggable = true, true
     f.Parent = Gui
@@ -499,7 +716,46 @@ local function buildUI()
     btn.Text, btn.Parent = "START", f
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
     local info = Instance.new("TextLabel")
-    info.Size, info.Position = UDim2.new(1, -16, 0, 44), UDim2.fromOffset(8, 62)
+    -- pilihan tanah: [Filter] [Dirt] [Wood]
+    local function toggle(text, key, x, w)
+        local b = Instance.new("TextButton")
+        b.Size, b.Position = UDim2.fromOffset(w, 24), UDim2.fromOffset(x, 64)
+        b.BorderSizePixel, b.Font, b.TextSize = 0, Enum.Font.GothamBold, 12
+        b.TextColor3, b.Parent = Color3.new(1, 1, 1), f
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        local function paint()
+            local on = P.Config[key]
+            b.Text = text .. (on and ": ON" or ": OFF")
+            b.BackgroundColor3 = on and Color3.fromRGB(60, 110, 190) or Color3.fromRGB(70, 70, 80)
+        end
+        b.MouseButton1Click:Connect(function() P.Config[key] = not P.Config[key] paint() end)
+        paint()
+    end
+    toggle("Hanya tanah", "GroundFilter", 8, 100)
+    toggle("Dirt", "PlantDirt", 112, 54)
+    toggle("Wood", "PlantWood", 170, 52)
+    -- pilih seed: klik untuk ganti (Auto -> seed di inventori satu per satu)
+    local seedBtn = Instance.new("TextButton")
+    seedBtn.Size, seedBtn.Position = UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 94)
+    seedBtn.BackgroundColor3, seedBtn.BorderSizePixel = Color3.fromRGB(70, 70, 80), 0
+    seedBtn.Font, seedBtn.TextSize, seedBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
+    seedBtn.Text, seedBtn.Parent = "Seed: Auto", f
+    Instance.new("UICorner", seedBtn).CornerRadius = UDim.new(0, 6)
+    seedBtn.MouseButton1Click:Connect(function()
+        local ids = P.seedList()
+        local cur = P.Config.SeedId
+        local nextId, found = nil, (cur == nil)
+        if cur == nil then
+            nextId = ids[1]               -- Auto -> seed pertama
+        else
+            for i, id in ipairs(ids) do
+                if id == cur then found = true nextId = ids[i + 1] break end
+            end
+            if not found then nextId = ids[1] end  -- seed pilihan sudah habis dari daftar -> mulai ulang
+        end
+        P.Config.SeedId = nextId          -- lewat seed terakhir -> kembali ke Auto (nil)
+    end)
+    info.Size, info.Position = UDim2.new(1, -16, 0, 44), UDim2.fromOffset(8, 126)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
@@ -510,6 +766,8 @@ local function buildUI()
         while alive() and Gui and Gui.Parent do
             btn.Text = P.Running and "STOP" or "START"
             btn.BackgroundColor3 = P.Running and Color3.fromRGB(200, 70, 70) or Color3.fromRGB(46, 160, 90)
+            local sid = P.Config.SeedId
+            seedBtn.Text = sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (klik untuk pilih)"
             info.Text = ("%s\nTanam: %d | Respawn: %d"):format(P.Status, P.Planted, P.Respawns)
             task.wait(0.25)
         end
@@ -524,7 +782,7 @@ buildUI()
 local ok, res = pcall(scanGame)
 if not ok or not res then
     local missing = {}
-    for _, k in ipairs({ "World", "Inv", "State", "Hud", "SetTile", "Net" }) do
+    for _, k in ipairs({ "World", "Inv", "State", "Menu", "Hud", "SetTile", "Net" }) do
         if not Refs[k] then missing[#missing + 1] = k end
     end
     if next(ItemDB) == nil then missing[#missing + 1] = "ItemDB" end
@@ -532,8 +790,8 @@ if not ok or not res then
     warn("[n4th-plant] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
 else
     P.Status = "Siap. Tekan START"
-    print(("[n4th-plant] siap | World=%s Inv=%s State=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
-        tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil),
+    print(("[n4th-plant] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
+        tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
         tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
     if P.Config.AutoStart then P.Start() end
 end
