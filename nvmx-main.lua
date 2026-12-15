@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.2.0"
+-- N4TH_VERSION = "1.3.0"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -7,10 +7,12 @@
 --   * A* + followPath (port dari n4th-main.lua): pindah segmen / pindah baris otomatis, tidak berhenti
 --     hanya karena segmen tempat berdiri sudah penuh; hanya di atas Dirt / Wooden Platform (bisa diatur)
 --   * Seed habis -> respawn lewat handler tombol Respawn (tanpa klik menu), lalu lanjut tanam
+--   * Fokus seed pilihan (tombol Seed): tanam & panen hanya seed itu. Semua pohon terpanen -> langsung respawn
+--   * Blok hasil panen >= DropAt (190) -> jalan ke titik drop (tombol "Set titik drop"), drop, lalu lanjut kerja
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.2.0"
+local N4TH_VERSION = "1.3.0"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -22,6 +24,11 @@ local P = {
     Respawns = 0,
     Harvested = 0,
     Phase = "PLANT",
+    Got = {},              -- seed yang pernah dipanen (untuk cari blok hasil panen)
+    Dropped = 0,
+    DropOffUntil = 0,
+    HarvestMark = 0,
+    DropPoint = G.N4TH_PlantDrop, -- { x, y, world }: titik drop blok (tahan sampai script dijalankan ulang)
     Status = "Menyiapkan...",
     Config = {
         SeedId = nil,          -- nil = pakai seed pertama yang ada di inventori
@@ -32,6 +39,7 @@ local P = {
         GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
         PlantDirt = true,      -- Dirt (termasuk Grass)
         PlantWood = true,      -- Wooden Platform
+        DropAt = 190,          -- blok hasil panen sebanyak ini -> pergi drop (maksimal inventori 200)
     },
 }
 G.N4TH_Plant = P
@@ -1360,6 +1368,152 @@ local function plantStep(s, id)
     if planted == 0 then task.wait(0.5) end
 end
 
+---------------------------------------------------------------------
+-- BLOK HASIL PANEN PENUH -> DROP KE TITIK DROP
+-- Blok hasil panen = id seed - 1 (sama dengan referensi). Inventori maksimal 200 per item,
+-- jadi begitu blok >= DropAt, karakter jalan (A*) ke titik drop yang ditandai, drop, lalu lanjut kerja.
+---------------------------------------------------------------------
+local function blockOfSeed(seed)
+    if not seed then return nil end
+    local b = seed - 1
+    local it = ItemDB[b]
+    if type(it) == "table" and it.kind ~= "seed" and (it.seedId == nil or it.seedId == seed) then return b end
+    return nil
+end
+
+local function dropPointOk()
+    local d = P.DropPoint
+    return d ~= nil and Refs.World ~= nil and d.world == Refs.World.name
+end
+
+-- blok yang sudah >= DropAt. Seed fokus dipilih -> hanya blok seed itu;
+-- Auto (semua seed) -> blok dari seed yang pernah dipanen.
+local function dropList()
+    local ids = {}
+    local focus = P.Config.SeedId
+    if focus then
+        ids[focus] = true
+    else
+        for sid in pairs(P.Got) do ids[sid] = true end
+    end
+    local out, seen = {}, {}
+    local limit = P.Config.DropAt or 190
+    for sid in pairs(ids) do
+        local b = blockOfSeed(sid)
+        if b and not seen[b] then
+            seen[b] = true
+            local n = invCount(b)
+            if n >= limit then out[#out + 1] = { id = b, n = n } end
+        end
+    end
+    return out
+end
+
+local dropCheckAt, dropCached = 0, false
+local function dropDue()
+    local now = os.clock()
+    if now - dropCheckAt < 0.3 then return dropCached end
+    dropCheckAt = now
+    dropCached = dropPointOk() and now >= (P.DropOffUntil or 0) and #dropList() > 0
+    return dropCached
+end
+
+-- drop pakai fungsi drop game (item jatuh di depan karakter)
+local function dropItems(id, n, cond)
+    local f = Refs.Hud and rawget(Refs.Hud, "onDrop")
+    if type(f) ~= "function" then return 0, "fungsi drop game tidak ketemu" end
+    local left, flipped = n, false
+    while left > 0 and cond() do
+        local before = invCount(id)
+        local amount = min(left, 200, before)
+        if amount <= 0 then return n - left, nil end
+        local ok, err = pcall(f, id, amount)
+        if not ok then return n - left, tostring(err) end
+        task.wait(0.7) -- game menolak drop yang terlalu cepat
+        local got = before - invCount(id)
+        if got > 0 then
+            left = left - got
+        elseif not flipped then
+            -- di depan tembok / tidak boleh drop: hadap ke arah lain lalu coba lagi
+            flipped = true
+            local st = playerState()
+            local right = st and (st.facing or 1) < 0
+            Input.active = true
+            Input.right, Input.left = right, not right
+            task.wait(0.06)
+            Input.right, Input.left = false, false
+            task.wait(0.3)
+        else
+            return n - left, "tidak bisa drop di posisi ini"
+        end
+    end
+    return n - left, nil
+end
+
+-- jalan sampai berdiri di tile (tx,ty): ulangi A* sampai sampai atau waktu habis
+local function walkToTile(tx, ty, maxSec)
+    local w = Refs.World
+    if not w or tx < 0 or ty < 0 or tx >= w.w or ty >= w.h then return false end
+    local goal = { [ty * w.w + tx] = true }
+    local t0, ok = os.clock(), false
+    while live() and os.clock() - t0 < (maxSec or 60) do
+        local s = playerState()
+        if not s or s.dead then
+            task.wait(0.3)
+        else
+            local sx, sy = startNode(s)
+            if sx == tx and sy == ty and s.grounded then
+                execWalk(tx, ty, 0.3)
+                ok = true
+                break
+            end
+            local path = astar(sx, sy, goal, tx, ty, 0.5)
+            if not path then break end -- tidak ada jalan
+            if #path > 0 then followPath(path) end
+            releaseInput()
+            task.wait(0.15)
+        end
+    end
+    releaseInput()
+    return ok
+end
+
+-- Pergi ke titik drop, jatuhkan blok yang penuh.
+local function doDrop()
+    local items = dropList()
+    if #items == 0 then return end
+    local s = playerState()
+    if not s or s.dead then return end
+    if not hookInput() then
+        P.Status = "WorldMenu.isDown tidak ketemu: tidak bisa jalan ke titik drop"
+        P.DropOffUntil = os.clock() + 60
+        return
+    end
+    local d = P.DropPoint
+    P.Status = ("Blok penuh: jalan ke titik drop (%d,%d)"):format(d.x, d.y)
+    MoveCond = live
+    Input.active = true
+    local ok = walkToTile(d.x, d.y, 60)
+    local why = (not ok) and "tidak bisa jalan ke titik drop" or nil
+    if ok and live() then
+        task.wait(0.3)
+        for _, it in ipairs(items) do
+            if not live() then break end
+            local got, err = dropItems(it.id, invCount(it.id), live)
+            P.Dropped = P.Dropped + got
+            if got > 0 then P.Status = ("Drop %s x%d di titik drop"):format(itemName(it.id), got) end
+            if err then ok, why = false, err break end
+        end
+    end
+    releaseInput()
+    Input.active = false
+    if not ok and live() then
+        P.Status = "Drop gagal: " .. tostring(why)
+        P.DropOffUntil = os.clock() + 60 -- jangan dicoba terus-menerus
+    end
+    dropCheckAt = 0
+end
+
 -- Boleh panen di sini? (cek izin area)
 local function canWorkAt(x, y)
     local w = Refs.World
@@ -1382,14 +1536,16 @@ local HRow = { y = nil }
 -- Pindai SELURUH world mencari pohon yang sudah siap panen
 -- (waktu server >= waktu tanam + durasi grow dari ItemDB).
 -- Pilih baris yang sedang dikerjakan dulu, kalau tidak ada: baris terdekat dengan karakter.
--- Hasil: y baris, daftar pohon (urut kiri -> kanan), detik sampai pohon berikutnya matang.
+-- Hasil: y baris, daftar pohon (urut kiri -> kanan), detik sampai pohon berikutnya matang,
+--        jumlah semua pohon seed fokus di world (siap + masih tumbuh).
 local function harvestScan(px, py, startI)
     local w = Refs.World
     local W, H = w.w, w.h
     local now = os.clock()
     local st = workspace:GetServerTimeNow()
     local filter = reachFilter(startI)
-    local rows, nextReady, scanned = {}, nil, 0
+    local focus = P.Config.SeedId -- nil = semua seed
+    local rows, nextReady, scanned, total = {}, nil, 0, 0
     for y = 0, H - 1 do
         local frow = w.fg[y]
         if frow then
@@ -1397,7 +1553,8 @@ local function harvestScan(px, py, startI)
                 local id = frow[x]
                 if id and id ~= 0 then
                     local item = ItemDB[id]
-                    if type(item) == "table" and item.kind == "seed" then
+                    if type(item) == "table" and item.kind == "seed" and (not focus or id == focus) then
+                        total = total + 1
                         local entry = treeEntry(x, y)
                         if entry and type(entry.p) == "number" then
                             local readyAt = entry.p + (item.grow or 0)
@@ -1421,7 +1578,7 @@ local function harvestScan(px, py, startI)
         if scanned >= 6000 then
             scanned = 0
             task.wait()
-            if not live() then return nil, nil, nextReady end
+            if not live() then return nil, nil, nextReady, total end
         end
     end
     local order = {}
@@ -1446,11 +1603,11 @@ local function harvestScan(px, py, startI)
         end
         if #ok > 0 then
             HRow.y = y
-            return y, ok, nextReady
+            return y, ok, nextReady, total
         end
     end
     HRow.y = nil
-    return nil, nil, nextReady
+    return nil, nil, nextReady, total
 end
 
 -- Satu putaran panen: scan world -> pilih baris -> jalan (A*) ke pohon siap -> pukul yang terjangkau.
@@ -1471,7 +1628,7 @@ local function harvestStep(s)
     local px, py = floor(s.x), floor(s.y - 0.475)
     local sx0, sy0 = startNode(s)
     P.Status = "Mencari pohon siap panen di seluruh world..."
-    local rowY, list, nextReady = harvestScan(px, py, sy0 * W + sx0)
+    local rowY, list, nextReady, total = harvestScan(px, py, sy0 * W + sx0)
     if not live() then return "wait" end
     if not rowY then
         if nextReady then
@@ -1480,7 +1637,7 @@ local function harvestStep(s)
             P.Status = "Tidak ada pohon siap panen / data pohon kosong"
         end
         task.wait(1)
-        return "idle"
+        return "idle", total
     end
     if not hookInput() then
         P.Status = "WorldMenu.isDown tidak tersedia"
@@ -1519,6 +1676,7 @@ local function harvestStep(s)
                         repeat task.wait(0.05) until not live() or fgIdAt(target.x, target.y) ~= before or os.clock() >= deadline
                         if fgIdAt(target.x, target.y) ~= before then
                             P.Harvested = P.Harvested + 1
+                            P.Got[target.id] = true
                             P.Status = ("Panen %s (%d,%d)"):format(itemName(target.id), target.x, target.y)
                         else
                             P.Status = ("Pohon belum berhasil dipanen (%d,%d)"):format(target.x, target.y)
@@ -1534,7 +1692,8 @@ local function harvestStep(s)
         end
     end)
 
-    local function cond() return live() end
+    -- berhenti kalau blok hasil panen sudah penuh (step() yang membawa ke titik drop)
+    local function cond() return live() and not dropDue() end
     local function pendingInReach(cur)
         local n = 0
         for _, t in ipairs(list) do
@@ -1596,10 +1755,43 @@ local function harvestStep(s)
     return "work"
 end
 
+-- bersihkan cache rute / skip setelah respawn
+local function resetCaches()
+    table.clear(Skip)
+    table.clear(Tries)
+    table.clear(BadEdge)
+    table.clear(HSkip)
+    table.clear(HTries)
+    Row.y, HRow.y, Reach = nil, nil, nil
+end
+
+-- beri waktu inventory terisi setelah respawn; true kalau ada seed untuk ditanam
+local function waitSeedsAfterRespawn()
+    task.wait(1.5)
+    local stable = 0
+    for _ = 1, 8 do
+        if pickSeed() then stable = stable + 1 else stable = 0 end
+        if stable >= 2 then break end
+        task.wait(0.35)
+    end
+    return pickSeed() ~= nil
+end
+
 local function step()
     local w = Refs.World
     local s = playerState()
     if not w or not s or s.dead then P.Status = "Menunggu karakter / world..." task.wait(0.3) return end
+
+    -- blok hasil panen hampir penuh: drop ke titik drop yang ditandai
+    if dropDue() then
+        if not s.grounded then task.wait(0.05) return end
+        doDrop()
+        return
+    end
+    if not dropPointOk() and os.clock() - (P.DropWarnAt or 0) > 30 and #dropList() > 0 then
+        P.DropWarnAt = os.clock()
+        P.Status = "Blok penuh tapi titik drop belum diatur (tekan Set titik drop)"
+    end
 
     local id = pickSeed()
     if P.Phase == "PLANT" then
@@ -1615,21 +1807,8 @@ local function step()
             P.Status = "Seed habis: respawn ke spawn point..."
             if respawnAndWait(live) then
                 P.Respawns = P.Respawns + 1
-                table.clear(Skip)
-                table.clear(Tries)
-                table.clear(BadEdge)
-                table.clear(HSkip)
-                table.clear(HTries)
-                Row.y, HRow.y, Reach = nil, nil, nil
-                -- Beri waktu inventory/backpack terisi setelah spawn.
-                task.wait(1.5)
-                local stable = 0
-                for _ = 1, 8 do
-                    if pickSeed() then stable = stable + 1 else stable = 0 end
-                    if stable >= 2 then break end
-                    task.wait(0.35)
-                end
-                if pickSeed() then
+                resetCaches()
+                if waitSeedsAfterRespawn() then
                     emptyDone = false
                     P.Status = "Seed ditemukan setelah respawn; lanjut tanam"
                 else
@@ -1649,11 +1828,26 @@ local function step()
     end
     if P.Phase == "HARVEST" then
         if not s.grounded then task.wait(0.1) return end
-        local r = harvestStep(s)
-        -- tidak ada lagi pohon siap, dan seed sudah ada di inventori (hasil panen): lanjut tanam
-        if r == "idle" and pickSeed() then
-            P.Phase, emptyDone = "PLANT", false
-            P.Status = "Panen selesai, seed tersedia; lanjut tanam"
+        local r, left = harvestStep(s)
+        -- semua pohon seed fokus sudah terpanen (tidak ada yang siap maupun masih tumbuh):
+        -- JANGAN tanam dulu, langsung respawn
+        if r == "idle" and left == 0 and P.Harvested > (P.HarvestMark or 0) then
+            P.Status = "Semua pohon terpanen: respawn..."
+            if respawnAndWait(live) then
+                P.Respawns = P.Respawns + 1
+                P.HarvestMark = P.Harvested
+                resetCaches()
+                if waitSeedsAfterRespawn() then
+                    P.Phase, emptyDone = "PLANT", false
+                    P.Status = "Respawn selesai; mulai siklus tanam"
+                else
+                    emptyDone = true -- stok kosong: jangan respawn lagi, tunggu di fase panen
+                    P.Status = "Respawn selesai; belum ada seed, menunggu"
+                end
+            else
+                P.Status = "Respawn gagal: " .. tostring(RespawnWhy or "tidak diketahui")
+                task.wait(1)
+            end
         end
         return
     end
@@ -1728,7 +1922,7 @@ local function buildUI()
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
     local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(246, 246), UDim2.new(0, 12, 0.5, -123)
+    f.Size, f.Position = UDim2.fromOffset(246, 304), UDim2.new(0, 12, 0.5, -152)
     f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
     f.Active, f.Draggable = true, true
     f.Parent = Gui
@@ -1790,8 +1984,27 @@ local function buildUI()
         end
         P.Config.SeedId = nextId          -- lewat seed terakhir -> kembali ke Auto (nil)
     end)
+    -- titik drop blok hasil panen: berdiri di tempatnya lalu klik (klik kanan = hapus)
+    local dropBtn = Instance.new("TextButton")
+    dropBtn.Size, dropBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 138)
+    dropBtn.BackgroundColor3, dropBtn.BorderSizePixel = Color3.fromRGB(150, 110, 40), 0
+    dropBtn.Font, dropBtn.TextSize, dropBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
+    dropBtn.Text, dropBtn.Parent = "Set titik drop (posisi ini)", f
+    Instance.new("UICorner", dropBtn).CornerRadius = UDim.new(0, 6)
+    dropBtn.MouseButton1Click:Connect(function()
+        local st = playerState()
+        if not st or st.dead or not Refs.World then P.Status = "Posisi karakter belum terbaca" return end
+        local x, y = startNode(st)
+        P.DropPoint = { x = x, y = y, world = Refs.World.name }
+        G.N4TH_PlantDrop = P.DropPoint
+        P.Status = ("Titik drop disimpan (%d,%d)"):format(x, y)
+    end)
+    dropBtn.MouseButton2Click:Connect(function()
+        P.DropPoint, G.N4TH_PlantDrop = nil, nil
+        P.Status = "Titik drop dihapus"
+    end)
     local updateBtn = Instance.new("TextButton")
-    updateBtn.Size, updateBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 138)
+    updateBtn.Size, updateBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 169)
     updateBtn.BackgroundColor3, updateBtn.BorderSizePixel = Color3.fromRGB(65, 95, 150), 0
     updateBtn.Font, updateBtn.TextSize, updateBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
     updateBtn.Text, updateBtn.Parent = "REFRESH / UPDATE GITHUB", f
@@ -1811,7 +2024,7 @@ local function buildUI()
             if not okUpdate then warn("[n4th-plant] " .. tostring(message)) end
         end)
     end)
-    info.Size, info.Position = UDim2.new(1, -16, 0, 72), UDim2.fromOffset(8, 170)
+    info.Size, info.Position = UDim2.new(1, -16, 0, 96), UDim2.fromOffset(8, 200)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
@@ -1824,7 +2037,10 @@ local function buildUI()
             btn.BackgroundColor3 = P.Running and Color3.fromRGB(200, 70, 70) or Color3.fromRGB(46, 160, 90)
             local sid = P.Config.SeedId
             seedBtn.Text = sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (klik untuk pilih)"
-            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nUpdate: %s"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns, P.UpdateStatus)
+            local bid = blockOfSeed(sid)
+            local blk = bid and (("%s x%d/%d"):format(itemName(bid), invCount(bid), P.Config.DropAt)) or "-"
+            dropBtn.Text = dropPointOk() and ("Titik drop (%d,%d) - klik: ganti"):format(P.DropPoint.x, P.DropPoint.y) or "Set titik drop (posisi ini)"
+            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d\nUpdate: %s"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.UpdateStatus)
             task.wait(0.25)
         end
     end)
