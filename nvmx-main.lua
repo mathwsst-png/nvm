@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.6"
+-- N4TH_VERSION = "1.5.7"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.6"
+local N4TH_VERSION = "1.5.7"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -1707,6 +1707,9 @@ local function takeDrop(d)
     local ok, taken = pcall(worldTake, d.uid, amount)
     d.taking = false
     if not (ok and type(taken) == "number" and taken > 0) then
+        P.CollectFail = (P.CollectFail or 0) + 1
+        P.CollectInfo = ("%s x%s di (%.1f,%.1f) balasan: %s"):format(tostring(itemName(d.id)), tostring(amount),
+            tonumber(d.x) or 0, tonumber(d.y) or 0, ok and tostring(taken) or ("error " .. tostring(taken)))
         d.refused = os.clock()
         d.failN = (d.failN or 0) + 1
         DropFail[d.uid] = os.clock() + (P.GridCollect and min(1.5, 0.2 * d.failN) or min(8, d.failN))
@@ -2247,7 +2250,7 @@ end
 -- drop hasil break jatuh ke bawah tile: area ikut kolom di bawah tile (maks 8 tile)
 local function inGridArea(d, tiles)
     for _, t in ipairs(tiles) do
-        if d.x >= t.x - 0.9 and d.x < t.x + 1.9 and d.y >= t.y - 0.9 and d.y < t.y + 1.9 + 8 then return true end
+        if d.x >= t.x - 0.9 and d.x < t.x + 1.9 and d.y >= t.y - 3.9 and d.y < t.y + 1.9 + 8 then return true end
     end
     return false
 end
@@ -2482,8 +2485,15 @@ local function startGridCollector(tiles)
                 if not s or s.dead then return end
                 local cx, cy, now, n = s.x, s.y - 0.475, os.clock(), 0
                 local list = Drops.list
+                local inArea, blocked = 0, 0
                 for i = #list, 1, -1 do
                     local d = list[i]
+                    if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                        and not inDropZone(d) and inGridArea(d, tiles) then
+                        inArea = inArea + 1
+                        if d.armed == false or d.pending or d.display then blocked = blocked + 1 end
+                    end
+                    P.AreaInfo = ("drop di area grid: %d (terkunci: %d)"):format(inArea, blocked)
                     if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
                         and not d.taking and not d.pending and not d.display and (d.armed ~= false or d.id == 112)
                         and not inDropZone(d) and not (DropFail[d.uid] and now < DropFail[d.uid]) then
@@ -3012,7 +3022,7 @@ local function buildUI()
             local gridN = 0
             for _ in pairs(P.Grid) do gridN = gridN + 1 end
             gridInfo.Text = ("Tile grid: %d\nBreak: %d\nPlace: %d"):format(gridN, P.Broken, P.Placed)
-            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d | diambil: %d\nUpdate: %s"):format(P.Status, P.Post or P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected, P.UpdateStatus)
+            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d | diambil: %d\nCollect gagal: %d %s\n%s\nUpdate: %s"):format(P.Status, P.Post or P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected, P.CollectFail or 0, P.CollectInfo or "", P.AreaInfo or "", P.UpdateStatus)
             task.wait(0.25)
         end
     end)
