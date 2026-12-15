@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.3"
+-- N4TH_VERSION = "1.5.4"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.3"
+local N4TH_VERSION = "1.5.4"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -2252,11 +2252,12 @@ local function inGridArea(d, tiles)
     return false
 end
 
+-- sama seperti referensi: SEMUA drop (block, seed, gems, apa pun) di area tile grid diambil,
+-- kecuali yang ada di sekitar titik drop. blockId tidak dipakai lagi (dipertahankan demi kompatibilitas).
 local function gridFilter(blockId, tiles)
     return function(d)
         if inDropZone(d) then return false end
-        local it = ItemDB[d.id]
-        return (d.id == 112 or d.id == blockId or (type(it) == "table" and it.kind == "seed")) and inGridArea(d, tiles)
+        return inGridArea(d, tiles)
     end
 end
 
@@ -2272,6 +2273,37 @@ local function quickTake(filter)
         end
     end
     return n
+end
+
+-- port forceTakeTiles referensi: paksa ambil (remote) semua drop di area tile grid sampai habis / waktu habis.
+-- Abaikan backoff; kalau ditolak terus (>3 putaran) cadangan: jalan / sentuhan badan lewat collectLoop.
+local function forceTakeTiles(tiles, maxSec, quick)
+    local t0, rounds = os.clock(), 0
+    while live() and os.clock() - t0 < maxSec do
+        if not findDropList() then return end
+        local pending = {}
+        for _, d in ipairs(Drops.list or {}) do
+            if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                and not d.taking and (d.armed ~= false or d.id == 112) and not inDropZone(d)
+                and not (quick and (d.failN or 0) >= 3) and inGridArea(d, tiles) then
+                pending[#pending + 1] = d
+            end
+        end
+        if #pending == 0 then return end
+        rounds = rounds + 1
+        if rounds > 3 then
+            collectLoop({
+                filter = function(d) return not inDropZone(d) and inGridArea(d, tiles) end,
+                maxSec = 6, emptyRounds = 1, label = "Ambil drop grid",
+            })
+            return
+        end
+        for _, d in ipairs(pending) do
+            DropFail[d.uid] = nil
+            task.spawn(takeDrop, d)
+        end
+        task.wait(0.12)
+    end
 end
 
 -- block yang dipakai fase break = blok hasil panen: yang masih ada di inventori, atau stok di titik drop
@@ -2337,7 +2369,7 @@ local function breakRound(blockId, tiles, gf)
     local R = reach()
     local first = playerState()
     if not first or first.dead then return false end
-    quickTake(gf)
+    forceTakeTiles(tiles, 1.5)
     -- 1) place
     for _, t in ipairs(tiles) do
         if not live() then break end
@@ -2390,7 +2422,7 @@ local function breakRound(blockId, tiles, gf)
                 if fgIdAt(a.x, a.y) ~= a.id then
                     P.Broken = P.Broken + 1
                     task.wait((P.Config.AfterBreakMs or 250) / 1000)
-                    quickTake(gf)
+                    forceTakeTiles(tiles, 0.3, true)
                 elseif a.n > 60 then
                     BreakSkip[key] = os.clock() + 30
                     P.Status = ("Pukulan tidak memecahkan (%d,%d), dilewati (akses lock?)"):format(a.x, a.y)
@@ -2402,7 +2434,7 @@ local function breakRound(blockId, tiles, gf)
             end
         elseif a.n > 0 then
             P.Broken = P.Broken + 1
-            quickTake(gf)
+            forceTakeTiles(tiles, 0.3, true)
         end
     end
     return acted
