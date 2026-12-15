@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.1"
+-- N4TH_VERSION = "1.5.2"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.1"
+local N4TH_VERSION = "1.5.2"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -226,6 +226,10 @@ local function scanGame()
                     return type(rawget(v, "punchRange")) == "function" and type(rawget(v, "handPower")) == "function"
                 end)
                 if o and y then Refs.Hud = v end
+            end
+            if not Refs.Gems then
+                local o, y = pcall(function() return type(rawget(v, "addGems")) == "function" end)
+                if o and y then Refs.Gems = v end
             end
             if not Refs.Net then local o, y = pcall(isNet, v) if o and y then Refs.Net = v end end
             if not Refs.Menu then local o, y = pcall(isMenu, v) if o and y then Refs.Menu = v end end
@@ -1688,11 +1692,12 @@ local function takeDrop(d)
     local worldTake = w and rawget(w, "takeDrop")
     if type(worldTake) ~= "function" then return false end
     if d.taking or d.pending or d.display or (d.n or 0) <= 0 then return false end
-    if d.armed == false then return false end
+    local isGem = d.id == 112
+    if d.armed == false and not isGem then return false end
     local now = os.clock()
     if DropFail[d.uid] and now < DropFail[d.uid] then return false end
     local amount = d.n
-    if Refs.Inv then
+    if Refs.Inv and not isGem then
         local okr, room = pcall(function() return Refs.Inv:room(d.id) end)
         if okr and type(room) == "number" then amount = min(amount, room) end
     end
@@ -1710,7 +1715,11 @@ local function takeDrop(d)
         return false
     end
     DropFail[d.uid] = nil
-    if Refs.Inv then pcall(function() Refs.Inv:add(d.id, taken) end) end
+    if isGem then
+        if Refs.Gems then pcall(function() Refs.Gems.addGems(taken) end) end
+    elseif Refs.Inv then
+        pcall(function() Refs.Inv:add(d.id, taken) end)
+    end
     applyTaken(d, max(0, (d.n or 0) - taken))
     P.Collected = P.Collected + taken
     return true
@@ -1761,7 +1770,7 @@ local function matchDrops(filter, now, includeUnarmed)
     if not list then return out end
     for _, d in ipairs(list) do
         if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
-            and d.uid ~= nil and not d.taking and (includeUnarmed or d.armed ~= false)
+            and d.uid ~= nil and not d.taking and (includeUnarmed or d.armed ~= false or d.id == 112)
             and not (CSkip[d.uid] and now < CSkip[d.uid]) and filter(d) then
             out[#out + 1] = d
         end
@@ -2245,9 +2254,9 @@ end
 
 local function gridFilter(blockId, tiles)
     return function(d)
-        if d.id == 112 or inDropZone(d) then return false end
+        if inDropZone(d) then return false end
         local it = ItemDB[d.id]
-        return (d.id == blockId or (type(it) == "table" and it.kind == "seed")) and inGridArea(d, tiles)
+        return (d.id == 112 or d.id == blockId or (type(it) == "table" and it.kind == "seed")) and inGridArea(d, tiles)
     end
 end
 
@@ -2473,10 +2482,51 @@ local function waitSeedsAfterRespawn()
     return pickSeed() ~= nil
 end
 
+-- id blok yang tersedia (stok) di titik drop; nil kalau tidak ada. Dipakai cek saat START.
+local function dropStockId()
+    if not dropPointOk() or not findDropList() then return nil end
+    local focusBlock = P.Config.SeedId and blockOfSeed(P.Config.SeedId) or nil
+    for _, d in ipairs(Drops.list or {}) do
+        if type(d) == "table" and d.id ~= 112 and (d.n or 0) > 0 and type(d.x) == "number"
+            and type(d.y) == "number" and inDropZone(d) then
+            local it = ItemDB[d.id]
+            local isSeed = type(it) == "table" and it.kind == "seed"
+            if not isSeed and (not focusBlock or d.id == focusBlock) then return d.id end
+        end
+    end
+    return nil
+end
+
 local function step()
     local w = Refs.World
     local s = playerState()
     if not w or not s or s.dead then P.Status = "Menunggu karakter / world..." task.wait(0.3) return end
+
+    -- cek sekali saat START: tidak ada pohon siap panen tapi ada blok di titik drop -> langsung fase break
+    if P.StartCheck then
+        P.StartCheck = false
+        if P.Config.BreakPhase and breakReady() and s.grounded then
+            if not Refs.Trees then findTreeRefs() end
+            if Refs.Trees then
+                local sx0, sy0 = startNode(s)
+                local rowY = harvestScan(floor(s.x), floor(s.y - 0.475), sy0 * w.w + sx0)
+                if not live() then return end
+                local stock = (rowY == nil) and dropStockId() or nil
+                if stock then
+                    if not P.Config.SeedId then
+                        -- mode Auto: daftarkan seed dari blok ini supaya harvestBlocks/pickBreakBlock mengenalinya
+                        local it = ItemDB[stock + 1]
+                        if type(it) == "table" and it.kind == "seed" and blockOfSeed(stock + 1) == stock then
+                            P.Got[stock + 1] = true
+                        end
+                    end
+                    P.Post = "BREAK"
+                    P.Status = "Tidak ada pohon siap & ada blok di titik drop: langsung fase break"
+                    return
+                end
+            end
+        end
+    end
 
     -- blok hasil panen hampir penuh: drop ke titik drop yang ditandai
     if dropDue() then
@@ -2593,6 +2643,7 @@ function P.Start()
     if not Refs.World then P.Status = "Data game belum siap" return end
     P.Running, emptyDone = true, false
     Snap, P.CollectDone = nil, false
+    P.StartCheck = true
     task.spawn(function()
         while live() do
             local ok, err = pcall(step)
