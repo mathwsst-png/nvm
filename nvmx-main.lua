@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.4"
+-- N4TH_VERSION = "1.5.5"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.4"
+local N4TH_VERSION = "1.5.5"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -2306,6 +2306,33 @@ local function forceTakeTiles(tiles, maxSec, quick)
     end
 end
 
+-- port Drops.waitSpawn referensi: tile baru pecah -> drop datang dari server (sesuai ping).
+-- Tunggu sampai ada drop di area grid (atau batas waktu), lalu ambil paksa; sapu lagi sebentar
+-- untuk drop kedua (seed / gems datang terpisah dari block).
+local function takeAfterBreak(tiles)
+    local ping = 0.1
+    pcall(function() ping = game:GetService("Players").LocalPlayer:GetNetworkPing() end)
+    local limit = math.clamp(0.25 + 2.5 * ping, 0.4, 1.0)
+    local t0 = os.clock()
+    while live() and os.clock() - t0 < limit do
+        local found = false
+        if findDropList() then
+            for _, d in ipairs(Drops.list or {}) do
+                if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                    and not d.taking and not inDropZone(d) and inGridArea(d, tiles) then
+                    found = true
+                    break
+                end
+            end
+        end
+        if found then break end
+        task.wait(0.03)
+    end
+    forceTakeTiles(tiles, 1.0)
+    task.wait(0.2)
+    forceTakeTiles(tiles, 0.6)
+end
+
 -- block yang dipakai fase break = blok hasil panen: yang masih ada di inventori, atau stok di titik drop
 local function pickBreakBlock()
     local blocks, best = harvestBlocks(), nil
@@ -2422,7 +2449,7 @@ local function breakRound(blockId, tiles, gf)
                 if fgIdAt(a.x, a.y) ~= a.id then
                     P.Broken = P.Broken + 1
                     task.wait((P.Config.AfterBreakMs or 250) / 1000)
-                    forceTakeTiles(tiles, 0.3, true)
+                    takeAfterBreak(tiles)
                 elseif a.n > 60 then
                     BreakSkip[key] = os.clock() + 30
                     P.Status = ("Pukulan tidak memecahkan (%d,%d), dilewati (akses lock?)"):format(a.x, a.y)
@@ -2434,9 +2461,10 @@ local function breakRound(blockId, tiles, gf)
             end
         elseif a.n > 0 then
             P.Broken = P.Broken + 1
-            forceTakeTiles(tiles, 0.3, true)
+            takeAfterBreak(tiles)
         end
     end
+    if acted then forceTakeTiles(tiles, 1.5) end
     return acted
 end
 
