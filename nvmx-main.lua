@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.2"
+-- N4TH_VERSION = "1.5.3"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.2"
+local N4TH_VERSION = "1.5.3"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -2096,7 +2096,7 @@ local function harvestStep(s)
             P.Status = "Tidak ada pohon siap panen / data pohon kosong"
         end
         task.wait(1)
-        return "idle", total
+        return "idle", total, nextReady
     end
     if not hookInput() then
         P.Status = "WorldMenu.isDown tidak tersedia"
@@ -2602,10 +2602,14 @@ local function step()
         if not s.grounded then task.wait(0.1) return end
         -- catat drop yang sudah ada SEBELUM panen mulai (supaya drop lama tidak ikut diambil)
         if not Snap or Snap.world ~= w.name then takeSnap() end
-        local r, left = harvestStep(s)
+        local r, left, nextReady = harvestStep(s)
         -- semua pohon seed fokus sudah terpanen (tidak ada yang siap maupun masih tumbuh):
-        -- ambil dulu drop hasil panen sampai blok penuh, baru respawn
-        if r == "idle" and left == 0 and P.Harvested > (P.HarvestMark or 0) then
+        -- ambil dulu drop hasil panen sampai blok penuh, baru respawn.
+        -- Pohon yang data waktunya tidak terbaca (nextReady nil) tidak ditunggu selamanya.
+        local nothingToWait = (left == 0) or (nextReady == nil)
+        local haveWork = P.Harvested > (P.HarvestMark or 0)
+            or (P.Config.BreakPhase and dropPointOk() and os.clock() >= (P.DropOffUntil or 0) and #dropList(1) > 0)
+        if r == "idle" and nothingToWait and haveWork then
             if P.Config.CollectFirst ~= false and not P.CollectDone then
                 P.CollectDone = true
                 collectHarvest()
