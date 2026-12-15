@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.5"
+-- N4TH_VERSION = "1.5.6"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.5"
+local N4TH_VERSION = "1.5.6"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -1709,7 +1709,7 @@ local function takeDrop(d)
     if not (ok and type(taken) == "number" and taken > 0) then
         d.refused = os.clock()
         d.failN = (d.failN or 0) + 1
-        DropFail[d.uid] = os.clock() + min(8, d.failN)
+        DropFail[d.uid] = os.clock() + (P.GridCollect and min(1.5, 0.2 * d.failN) or min(8, d.failN))
         d.flown = nil
         if typeof(d.frame) == "Instance" then pcall(function() d.frame.Visible = not d.culled end) end
         return false
@@ -2468,12 +2468,50 @@ local function breakRound(blockId, tiles, gf)
     return acted
 end
 
+-- port collectTick/remoteTick referensi (mode Remote): selama fase break, thread terpisah memeriksa
+-- daftar drop tiap 0.1 dtk dan langsung mengambil (paralel, maks 24 per tick) semua drop di area
+-- tile grid (block / seed / gems) + non-gems di sekitar karakter (radius 3.2). Tidak menunggu putaran break.
+local function startGridCollector(tiles)
+    local token = {}
+    P.GridCollect = token
+    task.spawn(function()
+        while P.GridCollect == token and live() do
+            local ok, err = pcall(function()
+                if not findDropList() then return end
+                local s = playerState()
+                if not s or s.dead then return end
+                local cx, cy, now, n = s.x, s.y - 0.475, os.clock(), 0
+                local list = Drops.list
+                for i = #list, 1, -1 do
+                    local d = list[i]
+                    if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                        and not d.taking and not d.pending and not d.display and (d.armed ~= false or d.id == 112)
+                        and not inDropZone(d) and not (DropFail[d.uid] and now < DropFail[d.uid]) then
+                        local hit = inGridArea(d, tiles)
+                        if not hit and d.id ~= 112 and abs(d.x - cx) <= 3.2 and abs(d.y - cy) <= 3.2 then hit = true end
+                        if hit then
+                            task.spawn(takeDrop, d)
+                            n = n + 1
+                            if n >= 24 then break end
+                        end
+                    end
+                end
+            end)
+            if not ok then warn("[n4th-plant] collector: " .. tostring(err)) end
+            task.wait(0.1)
+        end
+        if P.GridCollect == token then P.GridCollect = nil end
+    end)
+    return function() if P.GridCollect == token then P.GridCollect = nil end end
+end
+
 local function breakPhase()
     local ready, why = breakReady()
     if not ready then P.Status = "Fase break dilewati: " .. why return end
     if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia; fase break dilewati" return end
     local tiles = gridTiles()
     local t0, idle, homeFail, lastGf = os.clock(), 0, 0, nil
+    local stopCollector = startGridCollector(tiles)
     P.Status = "Fase break: mulai"
     while live() and os.clock() - t0 < (P.Config.BreakMaxSec or 3600) do
         local blockId = pickBreakBlock()
@@ -2511,6 +2549,7 @@ local function breakPhase()
     if live() and lastGf then
         collectLoop({ filter = lastGf, maxSec = 8, emptyRounds = 2, label = "Ambil drop terakhir" })
     end
+    stopCollector()
     releaseInput()
     Input.active = false
     MoveCond = live
