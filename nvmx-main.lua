@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.3.0"
+-- N4TH_VERSION = "1.4.0"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -8,11 +8,13 @@
 --     hanya karena segmen tempat berdiri sudah penuh; hanya di atas Dirt / Wooden Platform (bisa diatur)
 --   * Seed habis -> respawn lewat handler tombol Respawn (tanpa klik menu), lalu lanjut tanam
 --   * Fokus seed pilihan (tombol Seed): tanam & panen hanya seed itu. Semua pohon terpanen -> langsung respawn
---   * Blok hasil panen >= DropAt (190) -> jalan ke titik drop (tombol "Set titik drop"), drop, lalu lanjut kerja
+--   * Blok hasil panen >= DropAt (200) -> jalan ke titik drop (tombol "Set titik drop"), drop, lalu lanjut kerja
+--   * v1.4.0: panen selesai -> AMBIL drop hasil panen (blok/seed baru saja, bukan tumpukan lama) sampai blok 200 -> respawn
+--             -> jalan ke titik drop -> berdiri di tengah tile + hadap arah yang sama seperti saat ditandai -> drop
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.3.0"
+local N4TH_VERSION = "1.4.0"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -26,6 +28,8 @@ local P = {
     Phase = "PLANT",
     Got = {},              -- seed yang pernah dipanen (untuk cari blok hasil panen)
     Dropped = 0,
+    Collected = 0,         -- jumlah drop hasil panen yang berhasil diambil
+    CollectDone = false,   -- sudah mengambil drop pada siklus panen ini
     DropOffUntil = 0,
     HarvestMark = 0,
     DropPoint = G.N4TH_PlantDrop, -- { x, y, world }: titik drop blok (tahan sampai script dijalankan ulang)
@@ -39,7 +43,9 @@ local P = {
         GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
         PlantDirt = true,      -- Dirt (termasuk Grass)
         PlantWood = true,      -- Wooden Platform
-        DropAt = 190,          -- blok hasil panen sebanyak ini -> pergi drop (maksimal inventori 200)
+        DropAt = 200,          -- blok hasil panen sebanyak ini -> pergi drop (maksimal inventori 200)
+        CollectFirst = true,   -- panen selesai: ambil dulu drop hasil panen sebelum respawn
+        CollectMaxSec = 180,   -- batas waktu mengambil drop per siklus
     },
 }
 G.N4TH_Plant = P
@@ -1419,7 +1425,7 @@ local function dropDue()
 end
 
 -- drop pakai fungsi drop game (item jatuh di depan karakter)
-local function dropItems(id, n, cond)
+local function dropItems(id, n, cond, noFlip)
     local f = Refs.Hud and rawget(Refs.Hud, "onDrop")
     if type(f) ~= "function" then return 0, "fungsi drop game tidak ketemu" end
     local left, flipped = n, false
@@ -1433,7 +1439,7 @@ local function dropItems(id, n, cond)
         local got = before - invCount(id)
         if got > 0 then
             left = left - got
-        elseif not flipped then
+        elseif not flipped and not noFlip then
             -- di depan tembok / tidak boleh drop: hadap ke arah lain lalu coba lagi
             flipped = true
             local st = playerState()
@@ -1451,12 +1457,13 @@ local function dropItems(id, n, cond)
 end
 
 -- jalan sampai berdiri di tile (tx,ty): ulangi A* sampai sampai atau waktu habis
-local function walkToTile(tx, ty, maxSec)
+local function walkToTile(tx, ty, maxSec, cond)
     local w = Refs.World
     if not w or tx < 0 or ty < 0 or tx >= w.w or ty >= w.h then return false end
     local goal = { [ty * w.w + tx] = true }
     local t0, ok = os.clock(), false
-    while live() and os.clock() - t0 < (maxSec or 60) do
+    local alive_ = cond or live
+    while alive_() and os.clock() - t0 < (maxSec or 60) do
         local s = playerState()
         if not s or s.dead then
             task.wait(0.3)
@@ -1478,6 +1485,362 @@ local function walkToTile(tx, ty, maxSec)
     return ok
 end
 
+---------------------------------------------------------------------
+-- POSISI & ARAH DROP: berdiri di tengah tile titik drop, hadap arah yang sama seperti saat ditandai
+---------------------------------------------------------------------
+local function facingNow()
+    local st = playerState()
+    return st and ((st.facing or 1) < 0 and -1 or 1) or 0
+end
+
+local function dropCentered(dx, dy)
+    local st = playerState()
+    return st ~= nil and st.grounded and floor(st.x) == dx and floor(st.y - 0.475) == dy
+        and abs(st.x - (dx + 0.5)) <= 0.15
+end
+
+local function dropAligned(dx, dy, face)
+    return dropCentered(dx, dy) and (face == nil or facingNow() == face)
+end
+
+-- face = -1 / 1 (nil = arah bebas). Masuk ke tile dari sisi belakang supaya karakter otomatis
+-- menghadap arah tujuan, lalu berhenti di tengah tile.
+local function alignDrop(dx, dy, face, cond)
+    if dropAligned(dx, dy, face) then return true end
+    if not hookInput() then return false end
+    local prevCond = MoveCond
+    MoveCond = cond
+    Input.active = true
+    if face and cond() and standable(dx - face, dy) and not solidAt(dx - face, dy - 1) then
+        local st = playerState()
+        if st and not (floor(st.x) == dx - face and floor(st.y - 0.475) == dy) then
+            walkToTile(dx - face, dy, 10, cond)
+        end
+    end
+    if cond() then execWalk(dx, dy, 0.12) end
+    if face and cond() and facingNow() ~= face then
+        -- cadangan: tekan arah tujuan sebentar
+        Input.left, Input.right = face < 0, face > 0
+        task.wait(0.05)
+        Input.left, Input.right = false, false
+        task.wait(0.2)
+    end
+    releaseInput()
+    task.wait(0.15)
+    MoveCond = prevCond
+    return dropAligned(dx, dy, face)
+end
+
+-- Tandai titik drop: posisi (tile) + arah hadap disimpan, dan diverifikasi dengan fungsi yang SAMA
+-- dengan yang dipakai saat drop, jadi yang disimpan = yang nanti dipakai.
+local function markDropPoint()
+    if P.Running then P.Status = "Tekan STOP dulu, lalu tandai titik drop" return end
+    local w = Refs.World
+    if not w then P.Status = "Data game belum siap" return end
+    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia" return end
+    local st, stable, t0 = nil, 0, os.clock()
+    while os.clock() - t0 < 3 do
+        st = playerState()
+        if not st or st.dead then P.Status = "Posisi karakter belum terbaca" return end
+        if st.grounded and abs(st.vx or 0) < 0.05 and abs(st.vy or 0) < 0.05 then
+            stable = stable + 1
+            if stable >= 3 then break end
+        else
+            stable = 0
+        end
+        task.wait(0.1)
+    end
+    if stable < 3 then P.Status = "Berdiri diam di tanah dulu (jangan lompat / jalan), lalu klik lagi" return end
+    local face = (st.facing or 1) < 0 and -1 or 1
+    local x, y = floor(st.x), floor(st.y - 0.475)
+    if not realSupport(x, y) then P.Status = ("Tile (%d,%d) tidak punya pijakan; berdiri di tengah block"):format(x, y) return end
+    if solidAt(x, y) or solidAt(x, y - 1) then P.Status = "Tile berdiri tertutup block" return end
+    P.Status = "Menyelaraskan posisi titik drop..."
+    local cond = function() return alive() end
+    local ok = false
+    for _ = 1, 3 do
+        ok = alignDrop(x, y, face, cond)
+        if ok or not alive() then break end
+        task.wait(0.2)
+    end
+    releaseInput()
+    Input.active = false
+    if not ok then
+        P.Status = "Gagal menyelaraskan posisi / arah di tile ini (tengah tile atau hadap tidak tercapai). Coba tile lain"
+        return
+    end
+    P.DropPoint = { x = x, y = y, face = face, world = w.name }
+    G.N4TH_PlantDrop = P.DropPoint
+    P.Status = ("Titik drop disimpan (%d,%d) hadap %s%s"):format(x, y, face > 0 and "kanan" or "kiri",
+        solidAt(x + face, y) and " | PERINGATAN: tile depan tertutup block" or "")
+end
+
+---------------------------------------------------------------------
+-- AMBIL DROP HASIL PANEN (blok / seed yang BARU jatuh), sebelum respawn
+-- Cara B: sebelum panen dimulai, semua drop yang sudah ada di world dicatat (Snap). Yang diambil
+-- hanya drop yang TIDAK ada di catatan itu, jadi tumpukan lama tidak ikut diambil. Tambahan
+-- pengaman: drop di sekitar titik drop (hasil drop sendiri) tidak pernah diambil.
+---------------------------------------------------------------------
+local Drops = { list = nil, update = nil }
+local DropFail = {}   -- [uid] = waktu boleh dicoba lagi (drop yang ditolak server)
+local CSkip, CTry = {}, {}   -- drop yang dilewati sementara / berapa kali dicoba
+local Snap = nil      -- { world = nama, uids = { [uid] = true } }
+
+local function isDropList(t)
+    if type(t) ~= "table" or t == Refs.World then return false end
+    local first = rawget(t, 1)
+    if first == nil then return next(t) == nil end
+    return type(first) == "table" and rawget(first, "uid") ~= nil and rawget(first, "frame") ~= nil
+end
+
+-- fungsi game yang mengurangi / menghapus drop (upvalue World.dropTaken yang memegang daftar drop yang sama)
+local function findDropUpdate()
+    local w, list = Refs.World, Drops.list
+    local wd = w and rawget(w, "dropTaken")
+    if type(wd) ~= "function" or not list then return false end
+    for _, u in pairs(upvalues(wd)) do
+        if type(u) == "function" then
+            for _, uu in pairs(upvalues(u)) do
+                if rawequal(uu, list) then Drops.update = u return true end
+            end
+        end
+    end
+    return false
+end
+
+local function findDropList()
+    local w = Refs.World
+    local dl = w and rawget(w, "dropList")
+    if type(dl) == "function" then
+        local ok, l = pcall(dl)
+        if ok and isDropList(l) then
+            if Drops.list ~= l then Drops.update = nil end
+            Drops.list = l
+            if not Drops.update then findDropUpdate() end
+            return true
+        end
+    end
+    if Drops.list then return true end
+    local wd = w and rawget(w, "dropTaken")
+    if type(wd) == "function" then
+        for _, u in pairs(upvalues(wd)) do
+            if not Drops.list and isDropList(u) then Drops.list = u
+            elseif not Drops.update and type(u) == "function" then Drops.update = u end
+        end
+    end
+    return Drops.list ~= nil
+end
+
+-- terapkan hasil ambil drop ke tampilan, sama seperti game (sisa > 0 -> dikurangi; 0 -> dihapus)
+local function applyTaken(d, left)
+    local list = Drops.list
+    if not list or not table.find(list, d) then return end
+    if not Drops.update then findDropUpdate() end
+    if Drops.update then
+        local ok = pcall(Drops.update, d, left)
+        if ok then
+            if left > 0 then
+                d.flown = nil
+                if typeof(d.frame) == "Instance" then pcall(function() d.frame.Visible = not d.culled end) end
+            end
+            return
+        end
+    end
+    d.n = left
+    if left > 0 then
+        d.flown = nil
+        if typeof(d.frame) == "Instance" then pcall(function() d.frame.Visible = not d.culled end) end
+    else
+        local i = table.find(list, d)
+        if i then table.remove(list, i) end
+        if typeof(d.frame) == "Instance" then pcall(function() d.frame:Destroy() end) end
+    end
+end
+
+local function takeDrop(d)
+    local w = Refs.World
+    local worldTake = w and rawget(w, "takeDrop")
+    if type(worldTake) ~= "function" then return false end
+    if d.taking or d.pending or d.display or (d.n or 0) <= 0 then return false end
+    if d.armed == false then return false end
+    local now = os.clock()
+    if DropFail[d.uid] and now < DropFail[d.uid] then return false end
+    local amount = d.n
+    if Refs.Inv then
+        local okr, room = pcall(function() return Refs.Inv:room(d.id) end)
+        if okr and type(room) == "number" then amount = min(amount, room) end
+    end
+    if amount <= 0 then DropFail[d.uid] = now + 1 return false end
+    d.taking = true
+    if typeof(d.frame) == "Instance" then pcall(function() d.frame.Visible = false end) end
+    local ok, taken = pcall(worldTake, d.uid, amount)
+    d.taking = false
+    if not (ok and type(taken) == "number" and taken > 0) then
+        d.refused = os.clock()
+        d.failN = (d.failN or 0) + 1
+        DropFail[d.uid] = os.clock() + min(8, d.failN)
+        d.flown = nil
+        if typeof(d.frame) == "Instance" then pcall(function() d.frame.Visible = not d.culled end) end
+        return false
+    end
+    DropFail[d.uid] = nil
+    if Refs.Inv then pcall(function() Refs.Inv:add(d.id, taken) end) end
+    applyTaken(d, max(0, (d.n or 0) - taken))
+    P.Collected = P.Collected + taken
+    return true
+end
+
+-- catat semua drop yang sudah ada di world (dipanggil sebelum panen dimulai)
+local function takeSnap()
+    local w = Refs.World
+    findDropList()
+    local uids = {}
+    for _, d in ipairs(Drops.list or {}) do
+        if type(d) == "table" and d.uid ~= nil then uids[d.uid] = true end
+    end
+    Snap = { world = w and w.name, uids = uids, ok = Drops.list ~= nil }
+end
+
+-- id block hasil panen dari seed yang dipanen
+local function harvestBlocks()
+    local ids, seeds = {}, {}
+    if P.Config.SeedId then seeds[P.Config.SeedId] = true
+    else for sid in pairs(P.Got) do seeds[sid] = true end end
+    for sid in pairs(seeds) do
+        local b = blockOfSeed(sid)
+        if b then ids[b] = true end
+    end
+    return ids
+end
+
+local function isHarvestDrop(d, blocks)
+    if d.id == 112 then return false end -- gems tidak diambil
+    if blocks[d.id] then return true end
+    local it = ItemDB[d.id]
+    return type(it) == "table" and it.kind == "seed"
+end
+
+-- drop di sekitar titik drop = hasil drop sendiri, tidak pernah diambil
+local function inDropZone(d)
+    local p = P.DropPoint
+    if not p or not Refs.World or p.world ~= Refs.World.name then return false end
+    local fx = p.x + 0.5 + (p.face or 0)
+    return abs(d.x - fx) <= 3 and d.y >= p.y - 3 and d.y <= p.y + 10
+end
+
+local function freshDrops(blocks, now)
+    local out, list = {}, Drops.list
+    if not list or not Snap then return out end
+    for _, d in ipairs(list) do
+        if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+            and d.uid ~= nil and not Snap.uids[d.uid] and not d.taking and d.armed ~= false
+            and isHarvestDrop(d, blocks) and not inDropZone(d)
+            and not (CSkip[d.uid] and now < CSkip[d.uid]) then
+            out[#out + 1] = d
+        end
+    end
+    return out
+end
+
+-- tile tempat berdiri supaya badan menyentuh drop (drop yang masih jatuh: cari lantai di bawahnya)
+local function dropStandTile(d)
+    local w = Refs.World
+    local fx, fy = floor(d.x), floor(d.y)
+    if standable(fx, fy) then return fx, fy end
+    if standable(fx, fy - 1) then return fx, fy - 1 end
+    for k = 1, 8 do
+        if fy + k < w.h - 1 and standable(fx, fy + k) then return fx, fy + k end
+    end
+    return nil
+end
+
+local function blockFull(blocks)
+    for b in pairs(blocks) do
+        if invCount(b) >= 200 then return true end
+    end
+    return false
+end
+
+-- Ambil drop hasil panen sampai blok penuh (200) atau tidak ada lagi. true kalau sempat berjalan.
+local function collectHarvest()
+    if not findDropList() then P.Status = "Daftar drop game tidak ketemu; ambil drop dilewati" return false end
+    if not Snap or not Snap.ok then P.Status = "Daftar drop lama belum tercatat; ambil drop dilewati (aman)" return false end
+    if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia; ambil drop dilewati" return false end
+    local blocks = harvestBlocks()
+    local t0, empty = os.clock(), 0
+    local maxSec = P.Config.CollectMaxSec or 180
+    P.Status = "Panen selesai: menunggu drop jatuh..."
+    task.wait(1.0)
+    MoveCond = live
+    Input.active = true
+    while live() and os.clock() - t0 < maxSec do
+        if blockFull(blocks) then P.Status = "Blok penuh (200): respawn..." break end
+        local now = os.clock()
+        local s = playerState()
+        if not s or s.dead then
+            task.wait(0.3)
+        else
+            findDropList()
+            local fresh = freshDrops(blocks, now)
+            if #fresh == 0 then
+                empty = empty + 1
+                if empty >= 3 then P.Status = "Semua drop hasil panen sudah diambil" break end
+                task.wait(0.5)
+            else
+                empty = 0
+                local cy = s.y - 0.475
+                table.sort(fresh, function(a, b)
+                    return abs(a.x - s.x) + abs(a.y - cy) < abs(b.x - s.x) + abs(b.y - cy)
+                end)
+                -- 1) yang sudah dekat: ambil langsung lewat fungsi game
+                local took, target = false, nil
+                for _, d in ipairs(fresh) do
+                    local near = abs(d.x - s.x) <= 3.5 and abs(d.y - cy) <= 3.5
+                    local backoff = DropFail[d.uid] and now < DropFail[d.uid]
+                    if near and (d.failN or 0) < 2 and not backoff then
+                        if takeDrop(d) then took = true end
+                        task.wait(0.05)
+                    elseif not target and not d.pending and not d.display then
+                        target = d
+                    end
+                end
+                -- 2) sisanya (jauh / ditolak server): jalan sampai badan menyentuhnya
+                if not took and target then
+                    local d = target
+                    CTry[d.uid] = (CTry[d.uid] or 0) + 1
+                    if CTry[d.uid] > 3 then
+                        CSkip[d.uid] = os.clock() + 30
+                    else
+                        local tx, ty = dropStandTile(d)
+                        if not tx then
+                            CSkip[d.uid] = os.clock() + 15
+                        else
+                            P.Status = ("Ambil drop %s (%d,%d), sisa %d"):format(itemName(d.id), tx, ty, #fresh)
+                            local ok = walkToTile(tx, ty, 15)
+                            if live() then
+                                task.wait(0.25) -- game memungut sendiri saat badan menyentuh
+                                if ok and (d.n or 0) > 0 and table.find(Drops.list or {}, d) then
+                                    DropFail[d.uid] = nil
+                                    takeDrop(d)
+                                end
+                            end
+                            if not ok then CSkip[d.uid] = os.clock() + 10 end
+                        end
+                    end
+                elseif not took then
+                    task.wait(0.2)
+                end
+                if took then P.Status = ("Ambil drop hasil panen: diambil %d"):format(P.Collected) end
+                task.wait(0.05)
+            end
+        end
+    end
+    releaseInput()
+    Input.active = false
+    MoveCond = live
+    return true
+end
+
 -- Pergi ke titik drop, jatuhkan blok yang penuh.
 local function doDrop()
     local items = dropList()
@@ -1490,16 +1853,35 @@ local function doDrop()
         return
     end
     local d = P.DropPoint
+    local face = d.face
     P.Status = ("Blok penuh: jalan ke titik drop (%d,%d)"):format(d.x, d.y)
     MoveCond = live
     Input.active = true
-    local ok = walkToTile(d.x, d.y, 60)
+    -- jalan ke tile satu langkah di belakang titik drop, supaya masuk dari sisi yang benar
+    local tx, ty = d.x, d.y
+    if face and standable(d.x - face, d.y) and not solidAt(d.x - face, d.y - 1) then tx = d.x - face end
+    local ok = walkToTile(tx, ty, 60)
     local why = (not ok) and "tidak bisa jalan ke titik drop" or nil
+    if ok and live() then
+        local aligned = false
+        for _ = 1, 3 do
+            aligned = alignDrop(d.x, d.y, face, live)
+            if aligned or not live() then break end
+            task.wait(0.2)
+        end
+        if live() and not aligned then ok, why = false, "posisi / arah hadap titik drop tidak pas (drop dibatalkan)" end
+    end
     if ok and live() then
         task.wait(0.3)
         for _, it in ipairs(items) do
             if not live() then break end
-            local got, err = dropItems(it.id, invCount(it.id), live)
+            -- pastikan masih tepat di titik & arah yang sama sebelum tiap drop
+            if not dropAligned(d.x, d.y, face) and not alignDrop(d.x, d.y, face, live) then
+                ok, why = false, "bergeser dari titik drop (drop dibatalkan)"
+                break
+            end
+            Input.active = true
+            local got, err = dropItems(it.id, invCount(it.id), live, face ~= nil)
             P.Dropped = P.Dropped + got
             if got > 0 then P.Status = ("Drop %s x%d di titik drop"):format(itemName(it.id), got) end
             if err then ok, why = false, err break end
@@ -1507,6 +1889,7 @@ local function doDrop()
     end
     releaseInput()
     Input.active = false
+    MoveCond = live
     if not ok and live() then
         P.Status = "Drop gagal: " .. tostring(why)
         P.DropOffUntil = os.clock() + 60 -- jangan dicoba terus-menerus
@@ -1762,6 +2145,9 @@ local function resetCaches()
     table.clear(BadEdge)
     table.clear(HSkip)
     table.clear(HTries)
+    table.clear(CSkip)
+    table.clear(CTry)
+    table.clear(DropFail)
     Row.y, HRow.y, Reach = nil, nil, nil
 end
 
@@ -1828,14 +2214,23 @@ local function step()
     end
     if P.Phase == "HARVEST" then
         if not s.grounded then task.wait(0.1) return end
+        -- catat drop yang sudah ada SEBELUM panen mulai (supaya drop lama tidak ikut diambil)
+        if not Snap or Snap.world ~= w.name then takeSnap() end
         local r, left = harvestStep(s)
         -- semua pohon seed fokus sudah terpanen (tidak ada yang siap maupun masih tumbuh):
-        -- JANGAN tanam dulu, langsung respawn
+        -- ambil dulu drop hasil panen sampai blok penuh, baru respawn
         if r == "idle" and left == 0 and P.Harvested > (P.HarvestMark or 0) then
+            if P.Config.CollectFirst ~= false and not P.CollectDone then
+                P.CollectDone = true
+                collectHarvest()
+                if not live() then return end
+            end
             P.Status = "Semua pohon terpanen: respawn..."
             if respawnAndWait(live) then
                 P.Respawns = P.Respawns + 1
                 P.HarvestMark = P.Harvested
+                P.CollectDone = false
+                Snap = nil
                 resetCaches()
                 if waitSeedsAfterRespawn() then
                     P.Phase, emptyDone = "PLANT", false
@@ -1857,6 +2252,7 @@ function P.Start()
     if P.Running then return end
     if not Refs.World then P.Status = "Data game belum siap" return end
     P.Running, emptyDone = true, false
+    Snap, P.CollectDone = nil, false
     task.spawn(function()
         while live() do
             local ok, err = pcall(step)
@@ -1992,12 +2388,13 @@ local function buildUI()
     dropBtn.Text, dropBtn.Parent = "Set titik drop (posisi ini)", f
     Instance.new("UICorner", dropBtn).CornerRadius = UDim.new(0, 6)
     dropBtn.MouseButton1Click:Connect(function()
-        local st = playerState()
-        if not st or st.dead or not Refs.World then P.Status = "Posisi karakter belum terbaca" return end
-        local x, y = startNode(st)
-        P.DropPoint = { x = x, y = y, world = Refs.World.name }
-        G.N4TH_PlantDrop = P.DropPoint
-        P.Status = ("Titik drop disimpan (%d,%d)"):format(x, y)
+        if P.Marking then return end
+        P.Marking = true
+        task.spawn(function()
+            local okm, errm = pcall(markDropPoint)
+            P.Marking = false
+            if not okm then P.Status = "Error tandai titik drop: " .. tostring(errm):sub(1, 100) end
+        end)
     end)
     dropBtn.MouseButton2Click:Connect(function()
         P.DropPoint, G.N4TH_PlantDrop = nil, nil
@@ -2039,8 +2436,8 @@ local function buildUI()
             seedBtn.Text = sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (klik untuk pilih)"
             local bid = blockOfSeed(sid)
             local blk = bid and (("%s x%d/%d"):format(itemName(bid), invCount(bid), P.Config.DropAt)) or "-"
-            dropBtn.Text = dropPointOk() and ("Titik drop (%d,%d) - klik: ganti"):format(P.DropPoint.x, P.DropPoint.y) or "Set titik drop (posisi ini)"
-            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d\nUpdate: %s"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.UpdateStatus)
+            dropBtn.Text = dropPointOk() and ("Titik drop (%d,%d) hadap %s - klik: ganti"):format(P.DropPoint.x, P.DropPoint.y, (P.DropPoint.face or 1) < 0 and "kiri" or "kanan") or "Set titik drop (posisi + arah hadap)"
+            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d | diambil: %d\nUpdate: %s"):format(P.Status, P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected, P.UpdateStatus)
             task.wait(0.25)
         end
     end)
