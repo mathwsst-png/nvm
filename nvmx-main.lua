@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.8"
+-- N4TH_VERSION = "1.5.9"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -13,10 +13,12 @@
 --             -> jalan ke titik drop -> berdiri di tengah tile + hadap arah yang sama seperti saat ditandai -> drop
 --   * v1.5.0: setelah drop -> FASE BREAK: jalan ke posisi break, place + break di grid tile (seperti Auto Farm referensi),
 --             blok habis -> isi ulang dari titik drop, ulangi sampai stok di titik drop habis -> lanjut tanam
+--   * v1.5.9: AUTO COLLECT ala n4th-main (fix71): collector radius jalan terus di semua fase, gems + seed + block
+--             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.8"
+local N4TH_VERSION = "1.5.9"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -57,6 +59,10 @@ local P = {
         BreakMs = 220,         -- jeda tiap pukulan (minimal 200)
         AfterBreakMs = 250,    -- jeda setelah block pecah
         BreakMaxSec = 3600,    -- batas waktu satu fase break
+        AutoCollect = true,    -- collector radius jalan terus (port collectTick/remoteTick n4th-main)
+        CollectGems = true,    -- gems (id 112) ikut diambil
+        CollectRadius = 3,     -- jari-jari collect (tile) di sekitar karakter
+        CollectMaxDist = 4,    -- batas keras jarak collect dari karakter (tile); 0 = tanpa batas
     },
 }
 G.N4TH_Plant = P
@@ -1712,7 +1718,7 @@ local function takeDrop(d)
             tonumber(d.x) or 0, tonumber(d.y) or 0, ok and tostring(taken) or ("error " .. tostring(taken)))
         d.refused = os.clock()
         d.failN = (d.failN or 0) + 1
-        DropFail[d.uid] = os.clock() + (P.GridCollect and min(1.5, 0.2 * d.failN) or min(8, d.failN))
+        DropFail[d.uid] = os.clock() + min(1.5, 0.2 * d.failN) -- mode Remote n4th-main: coba lagi cepat
         d.flown = nil
         if typeof(d.frame) == "Instance" then pcall(function() d.frame.Visible = not d.culled end) end
         return false
@@ -1752,7 +1758,7 @@ local function harvestBlocks()
 end
 
 local function isHarvestDrop(d, blocks)
-    if d.id == 112 then return false end -- gems tidak diambil
+    if d.id == 112 then return P.Config.CollectGems ~= false end -- gems ikut diambil (fix69 n4th-main)
     if blocks[d.id] then return true end
     local it = ItemDB[d.id]
     return type(it) == "table" and it.kind == "seed"
@@ -1933,6 +1939,7 @@ local function doDrop(limitArg)
     end
     local d = P.DropPoint
     local face = d.face
+    P.Dropping = true -- collector radius berhenti selama proses drop
     P.Status = ("Blok penuh: jalan ke titik drop (%d,%d)"):format(d.x, d.y)
     MoveCond = live
     Input.active = true
@@ -1969,11 +1976,35 @@ local function doDrop(limitArg)
     releaseInput()
     Input.active = false
     MoveCond = live
+    P.Dropping = false
     if not ok and live() then
         P.Status = "Drop gagal: " .. tostring(why)
         P.DropOffUntil = os.clock() + 60 -- jangan dicoba terus-menerus
     end
     dropCheckAt = 0
+end
+
+-- Tunggu sebentar sampai drop di sekitar badan selesai diambil collector (port waitNearDrops n4th-main)
+local function settleNear(maxSec)
+    if P.Config.AutoCollect == false or not findDropList() then return end
+    local t0 = os.clock()
+    local R = (P.Config.CollectRadius or 3) + 0.2
+    while live() and os.clock() - t0 < maxSec do
+        local s = playerState()
+        if not s or s.dead then return end
+        local cy, now, busy = s.y - 0.475, os.clock(), false
+        for _, d in ipairs(Drops.list or {}) do
+            if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                and abs(d.x - s.x) <= R and abs(d.y - cy) <= R and (d.armed ~= false or d.id == 112)
+                and not inDropZone(d) and (d.failN or 0) < 3
+                and not (DropFail[d.uid] and now < DropFail[d.uid]) then
+                busy = true
+                break
+            end
+        end
+        if not busy then return end
+        task.wait(0.1)
+    end
 end
 
 -- Boleh panen di sini? (cek izin area)
@@ -2196,6 +2227,7 @@ local function harvestStep(s)
     Input.active = false
     task.wait(per + 0.3) -- pohon terakhir sempat dipukul
     active = false
+    settleNear(1.5)      -- drop panen di dekat badan diambil dulu
 
     -- pohon yang tetap berdiri ditandai, setelah 4 kali gagal dilewati 60 detik
     local got = 0
@@ -2552,6 +2584,52 @@ local function startGridCollector(tiles)
     return function() if P.GridCollect == token then P.GridCollect = nil end end
 end
 
+-- Port collectTick / Drops.remoteTick n4th-main (mode Remote): thread terpisah memeriksa daftar drop
+-- tiap 0.1 dtk dan langsung mengambil (paralel, maks 24 per tick) semua drop di radius karakter:
+-- block, seed, dan gems. Jalan di SEMUA fase (tanam, panen, drop, break). Tidak mengambil drop di
+-- sekitar titik drop dan berhenti saat karakter sedang men-drop (P.Dropping).
+local function startAutoCollector()
+    task.spawn(function()
+        while live() do
+            local ok, err = pcall(function()
+                if P.Config.AutoCollect == false or P.Dropping then return end
+                if not findDropList() then return end
+                local s = playerState()
+                if not s or s.dead then return end
+                local list = Drops.list
+                local cx, cy, now = s.x, s.y - 0.475, os.clock()
+                local R = (P.Config.CollectRadius or 3) + 0.2
+                local maxD = tonumber(P.Config.CollectMaxDist) or 0
+                local withGems = P.Config.CollectGems ~= false
+                local n = 0
+                for i = #list, 1, -1 do
+                    local d = list[i]
+                    if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                        and not d.taking and not d.pending and not d.display then
+                        local isGem = d.id == 112
+                        local ax, ay = abs(d.x - cx), abs(d.y - cy)
+                        if (withGems or not isGem) and ax <= R and ay <= R
+                            and (maxD <= 0 or (ax <= maxD + 0.5 and ay <= maxD + 0.5))
+                            and (d.armed ~= false or isGem)
+                            and not (isGem and (d.failN or 0) >= 3) -- gems ditolak terus: biar disentuh badan
+                            and not inDropZone(d)
+                            and not (DropFail[d.uid] and now < DropFail[d.uid]) then
+                            task.spawn(takeDrop, d)
+                            n = n + 1
+                            if n >= 24 then break end
+                        end
+                    end
+                end
+            end)
+            if not ok and os.clock() - (P.CollectErrAt or -10) >= 10 then
+                P.CollectErrAt = os.clock()
+                warn("[n4th-plant] auto collect: " .. tostring(err))
+            end
+            task.wait(0.1)
+        end
+    end)
+end
+
 local function breakPhase()
     local ready, why = breakReady()
     if not ready then P.Status = "Fase break dilewati: " .. why return end
@@ -2794,6 +2872,8 @@ function P.Start()
     P.Running, emptyDone = true, false
     Snap, P.CollectDone = nil, false
     P.StartCheck = true
+    P.Dropping = false
+    startAutoCollector()
     task.spawn(function()
         while live() do
             local ok, err = pcall(step)
