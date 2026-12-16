@@ -4278,6 +4278,181 @@ function P.DumpItems()
     return #out, copied, saved
 end
 
+
+---------------------------------------------------------------------
+-- DUMP EKONOMI (READ-ONLY): rekam perubahan inventory/drop di sisi client.
+-- Tidak memanggil RemoteEvent, tidak mengubah inventory, dan tidak menguji exploit.
+-- Catatan ini hanya indikasi lokal; validasi server memerlukan source ServerScript.
+---------------------------------------------------------------------
+P.EconRecording = false
+P.EconLog = P.EconLog or {}
+P.EconMaxLog = 500
+
+local function econSnapshot()
+    local snap = {
+        at = os.date("%H:%M:%S"),
+        world = Refs.World and tostring(Refs.World.name) or "?",
+        phase = tostring(P.Post or P.Phase or "?"),
+        inv = {},
+        drops = {},
+        dropTotal = 0,
+    }
+
+    if Refs.Inv and type(Refs.Inv.slots) == "table" then
+        for _, slot in pairs(Refs.Inv.slots) do
+            if type(slot) == "table" and type(slot.id) == "number" and type(slot.n) == "number" then
+                snap.inv[slot.id] = (snap.inv[slot.id] or 0) + slot.n
+            end
+        end
+    end
+
+    if findDropList and pcall(findDropList) and Drops and type(Drops.list) == "table" then
+        for _, d in ipairs(Drops.list) do
+            if type(d) == "table" and type(d.id) == "number" and type(d.n) == "number" then
+                snap.drops[d.id] = (snap.drops[d.id] or 0) + d.n
+                snap.dropTotal = snap.dropTotal + d.n
+            end
+        end
+    end
+
+    -- Gems: ambil hanya nilai numerik yang sudah terekspos di leaderstats/Stats.
+    -- Tidak menebak upvalue atau memanggil fungsi internal game.
+    snap.gems = nil
+    local ls = LocalPlayer and (LocalPlayer:FindFirstChild("leaderstats") or LocalPlayer:FindFirstChild("Stats"))
+    if ls then
+        for _, obj in ipairs(ls:GetChildren()) do
+            if obj:IsA("IntValue") or obj:IsA("NumberValue") then
+                local n = obj.Name:lower()
+                if n:find("gem", 1, true) then
+                    snap.gems = obj.Value
+                    snap.gemsName = obj.Name
+                    break
+                end
+            end
+        end
+    end
+    return snap
+end
+
+local function econLog(line)
+    local log = P.EconLog
+    log[#log + 1] = line
+    while #log > (P.EconMaxLog or 500) do table.remove(log, 1) end
+end
+
+local function econDiff(label, before, after)
+    local ids = {}
+    for id in pairs(before or {}) do ids[id] = true end
+    for id in pairs(after or {}) do ids[id] = true end
+    for id in pairs(ids) do
+        local delta = (after[id] or 0) - (before[id] or 0)
+        if delta ~= 0 then
+            local sign = delta > 0 and "+" or ""
+            econLog(("[%s] %s | %s (ID %d): %s%d | inv %d -> %d"):format(
+                os.date("%H:%M:%S"), label, tostring(itemName(id)), id,
+                sign, delta, before[id] or 0, after[id] or 0))
+        end
+    end
+end
+
+function P.StartEconomyRecord()
+    if P.EconRecording then return false, "rekaman sudah berjalan" end
+    if not Refs.Inv then return false, "inventory belum terbaca" end
+    table.clear(P.EconLog)
+    P.EconRecording = true
+    local previous = econSnapshot()
+    econLog(("=== MULAI REKAM %s | world=%s | phase=%s ==="):format(
+        os.date("%Y-%m-%d %H:%M:%S"), previous.world, previous.phase))
+    task.spawn(function()
+        while P.EconRecording and alive() do
+            task.wait(0.5)
+            local ok, current = pcall(econSnapshot)
+            if ok and current then
+                econDiff("INVENTORY", previous.inv, current.inv)
+                econDiff("DROP DI WORLD", previous.drops, current.drops)
+                if previous.gems ~= nil and current.gems ~= nil and previous.gems ~= current.gems then
+                    local d = current.gems - previous.gems
+                    econLog(("[%s] GEMS (%s): %s%d | %d -> %d"):format(
+                        os.date("%H:%M:%S"), tostring(current.gemsName or "Gems"),
+                        d > 0 and "+" or "", d, previous.gems, current.gems))
+                end
+                if previous.world ~= current.world then
+                    econLog(("[%s] PERGANTIAN WORLD: %s -> %s"):format(
+                        os.date("%H:%M:%S"), previous.world, current.world))
+                end
+                previous = current
+            else
+                econLog(("[%s] ERROR snapshot: %s"):format(os.date("%H:%M:%S"), tostring(current)))
+            end
+        end
+        econLog(("=== REKAMAN BERHENTI %s ==="):format(os.date("%Y-%m-%d %H:%M:%S")))
+    end)
+    return true, "rekaman dimulai"
+end
+
+function P.StopEconomyRecord()
+    P.EconRecording = false
+    return true
+end
+
+function P.DumpEconomy()
+    P.EconRecording = false
+    local out = {}
+    local function add(x) out[#out + 1] = x end
+    add("== T-0R DUMP EKONOMI / CLIENT OBSERVATION ==")
+    add("Waktu: " .. os.date("%Y-%m-%d %H:%M:%S"))
+    add("World: " .. tostring(Refs.World and Refs.World.name or "?"))
+    add("Catatan: data client saja; bukan bukti saldo server atau bukti duplikasi.")
+    add("")
+    add("[INVENTORY SAAT DUMP]")
+    local snap = econSnapshot()
+    local ids = {}
+    for id in pairs(snap.inv) do ids[#ids + 1] = id end
+    table.sort(ids)
+    if #ids == 0 then add("  Inventory kosong/tidak terbaca.") end
+    for _, id in ipairs(ids) do
+        add(("  ID %d | %-32s | x%d"):format(id, tostring(itemName(id)), snap.inv[id]))
+    end
+    add("")
+    add("[DROP DI WORLD SAAT DUMP]")
+    add("  Total unit yang terlihat: " .. tostring(snap.dropTotal))
+    local dids = {}
+    for id in pairs(snap.drops) do dids[#dids + 1] = id end
+    table.sort(dids)
+    for _, id in ipairs(dids) do
+        add(("  ID %d | %-32s | x%d"):format(id, tostring(itemName(id)), snap.drops[id]))
+    end
+    add("")
+    add("[GEMS]")
+    add(snap.gems ~= nil and ("  " .. tostring(snap.gemsName) .. " = " .. tostring(snap.gems))
+        or "  Tidak ditemukan sebagai IntValue/NumberValue di leaderstats atau Stats.")
+    add("")
+    add("[TIMELINE PERUBAHAN]")
+    if #P.EconLog == 0 then
+        add("  Belum ada rekaman. Tekan REKAM EKONOMI, lakukan aktivitas normal, lalu DUMP EKONOMI.")
+    else
+        for _, line in ipairs(P.EconLog) do add("  " .. line) end
+    end
+    add("")
+    add("[BATAS AUDIT]")
+    add("  - Kenaikan inventory/gems hanya perubahan yang terlihat oleh client.")
+    add("  - Dump ini tidak bisa membuktikan dupe atau menilai validasi RemoteEvent server.")
+    add("  - Untuk menemukan akar celah, perlu audit ServerScript transaksi, RemoteEvent, dan DataStore.")
+    local result = table.concat(out, "\n")
+    P.DumpText = result
+    local copied, have = P.CopyText(result)
+    P.ClipHave = #have > 0 and table.concat(have, ", ") or "tidak ada"
+    local saved
+    if type(writefile) == "function" then
+        if pcall(writefile, "T0R_economy_audit.txt", result) then
+            saved = "T0R_economy_audit.txt"
+        end
+    end
+    P.DumpFile = saved
+    for _, line in ipairs(out) do print(line) end
+    return #out, copied, saved
+end
+
 local function buildUI()
     local parent = (type(gethui) == "function" and gethui()) or PlayerGui
     Gui = Instance.new("ScreenGui")
@@ -4698,14 +4873,45 @@ local function buildUI()
             b:SetAttribute("Busy", false)
         end)
     end)
-    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 108), Size = UDim2.fromOffset(IW, 52) }, pO)
+    button(pO, "REKAM EKONOMI", 0, 108, IW, 30, C.teal, function(b)
+        if P.EconRecording then
+            P.StopEconomyRecord()
+            b.Text = "REKAM EKONOMI"
+            P.UpdateStatus = "Rekaman ekonomi dihentikan"
+        else
+            local ok, msg = P.StartEconomyRecord()
+            P.UpdateStatus = tostring(msg)
+            b.Text = ok and "STOP REKAMAN" or "REKAM EKONOMI"
+        end
+    end)
+    button(pO, "DUMP EKONOMI", 0, 144, IW, 30, C.card2, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MENGUMPULKAN..."
+        task.spawn(function()
+            local ok, lines, copied, saved = pcall(P.DumpEconomy)
+            if ok then
+                local where = {}
+                if copied then where[#where + 1] = "clipboard via " .. copied end
+                if saved then where[#where + 1] = "file " .. saved end
+                P.UpdateStatus = ("Dump ekonomi %d baris: %s"):format(lines, #where > 0 and table.concat(where, " + ") or "salin manual")
+                if P.OpenViewer and P.DumpText then pcall(P.OpenViewer, P.DumpText) end
+            else
+                P.UpdateStatus = "Dump ekonomi gagal: " .. tostring(lines)
+                warn("[T-0R] dump ekonomi: " .. tostring(lines))
+            end
+            b.Text = "DUMP EKONOMI"
+            b:SetAttribute("Busy", false)
+        end)
+    end)
+    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 180), Size = UDim2.fromOffset(IW, 42) }, pO)
     round(updCard, 8)
     local updLbl = new("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 44), Text = "-",
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 34), Text = "-",
         TextSize = 11, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, updCard)
-    note(pO, "T-0R Auto Plant v" .. N4TH_VERSION .. "\nWatermark & title hanya tampil di layarmu, pemain lain tetap melihat nama asli.", 168, 50)
+    note(pO, "Rekam perubahan inventory/drop yang terlihat di client. Ini bukan audit server.", 228, 34)
 
     ---------------------------------------------------------------
     -- JENDELA HASIL DUMP: teks bisa dipilih & disalin manual, per halaman; tombol salin ulang
