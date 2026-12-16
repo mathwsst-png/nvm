@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.26"
+-- N4TH_VERSION = "1.5.27"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.27: DUMP WINGS: hasil dump tampil di jendela layar (bisa dipilih & disalin manual, per halaman), tombol SALIN HALAMAN / SALIN SEMUA, lebih banyak cadangan clipboard, status menyebut fungsi clipboard yang ada
 --   * v1.5.26: DUMP WINGS: clipboard dicoba lewat setclipboard/toclipboard/set_clipboard/Clipboard.set (dipotong bila terlalu besar), hasil juga disimpan ke file T0R_wings_dump.txt
 --   * v1.5.25: DUMP TAG & TITLE diganti DUMP WINGS: katalog semua wings (ItemDB, kind/slot sekategori, rarity, atribut, remote, GUI, memori), ditandai ada/tidak di backpack
 --   * v1.5.24: fix "Mulai dari awal" hanya mendeteksi pohon baru: pencari data pohon disamakan dengan n4th-main (struktur tileChanged + validasi bentuk tabel), tabel usang dicari ulang otomatis
@@ -32,7 +33,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.26"
+local N4TH_VERSION = "1.5.27"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3569,6 +3570,25 @@ end
 ---------------------------------------------------------------------
 -- DUMP WINGS: katalog SEMUA wings di game (Legendary dll), termasuk yang tidak ada di backpack
 ---------------------------------------------------------------------
+-- Salin teks ke clipboard: coba semua fungsi clipboard executor yang dikenal.
+-- Hasil: nama fungsi yang berhasil (atau nil), daftar fungsi yang tersedia (untuk diagnosa)
+function P.CopyText(text)
+    local cands = {
+        { "setclipboard", setclipboard }, { "toclipboard", toclipboard }, { "set_clipboard", set_clipboard },
+        { "setrbxclipboard", setrbxclipboard }, { "writeclipboard", writeclipboard },
+        { "Clipboard.set", type(Clipboard) == "table" and Clipboard.set or nil },
+        { "syn.write_clipboard", type(syn) == "table" and syn.write_clipboard or nil },
+    }
+    local have = {}
+    for _, c in ipairs(cands) do
+        if type(c[2]) == "function" then have[#have + 1] = c[1] end
+    end
+    for _, c in ipairs(cands) do
+        if type(c[2]) == "function" and pcall(c[2], text) then return c[1], have end
+    end
+    return nil, have
+end
+
 function P.DumpItems()
     local WING_PATS = { "wing", "sayap" }
     local COSM_PATS = { "cosmetic", "outfit", "skin", "wear", "equip", "shop", "store", "market", "gacha", "crate", "rarity", "legend", "unlock", "collection" }
@@ -3880,22 +3900,11 @@ function P.DumpItems()
 
     local text = table.concat(out, "\n")
     for _, line in ipairs(out) do print(line) end
-    -- salin: coba semua nama fungsi clipboard executor; kalau teks terlalu besar, coba versi dipotong;
-    -- selalu simpan juga ke file (workspace executor) sebagai cadangan
-    local copied = nil
-    local clipFns = { { "setclipboard", setclipboard }, { "toclipboard", toclipboard }, { "set_clipboard", set_clipboard },
-        { "Clipboard.set", type(Clipboard) == "table" and Clipboard.set or nil } }
-    for _, size in ipairs({ #text, 100000, 30000 }) do
-        if not copied and size <= #text then
-            local chunk = size == #text and text or (text:sub(1, size) .. "\n...(dipotong)")
-            for _, c in ipairs(clipFns) do
-                if type(c[2]) == "function" and pcall(c[2], chunk) then
-                    copied = c[1] .. (size == #text and "" or (" (dipotong " .. size .. " huruf)"))
-                    break
-                end
-            end
-        end
-    end
+    -- salin ke clipboard (cadangan: teks dipotong bila terlalu besar) + simpan ke file + simpan untuk jendela dump
+    P.DumpText = text
+    local copied, have = P.CopyText(text)
+    if not copied and #text > 100000 then copied, have = P.CopyText(text:sub(1, 100000) .. "\n...(dipotong)") end
+    P.ClipHave = #have > 0 and table.concat(have, ", ") or "tidak ada"
     local saved = nil
     if type(writefile) == "function" then
         local fname = "T0R_wings_dump.txt"
@@ -4213,8 +4222,9 @@ local function buildUI()
                 local where = {}
                 if copied then where[#where + 1] = "clipboard via " .. copied end
                 if saved then where[#where + 1] = "file " .. saved end
-                if #where == 0 then where[1] = "executor tidak punya clipboard/writefile, lihat console (F9)" end
+                if #where == 0 then where[1] = "clipboard gagal (ada: " .. tostring(P.ClipHave) .. "), salin manual dari jendela dump" end
                 P.UpdateStatus = ("Dump %d baris: %s"):format(lines, table.concat(where, " + "))
+                if P.OpenViewer and P.DumpText then pcall(P.OpenViewer, P.DumpText) end
             else
                 P.UpdateStatus = "Dump gagal: " .. tostring(lines)
                 warn("[T-0R] dump: " .. tostring(lines))
@@ -4231,6 +4241,86 @@ local function buildUI()
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, updCard)
     note(pO, "T-0R Auto Plant v" .. N4TH_VERSION .. "\nWatermark & title hanya tampil di layarmu, pemain lain tetap melihat nama asli.", 136, 50)
+
+    ---------------------------------------------------------------
+    -- JENDELA HASIL DUMP: teks bisa dipilih & disalin manual, per halaman; tombol salin ulang
+    ---------------------------------------------------------------
+    do
+        local vf = new("Frame", {
+            BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false, Active = true, Draggable = true,
+            Size = UDim2.fromOffset(340, 332), Position = UDim2.new(0.5, -170, 0.5, -166), ZIndex = 50,
+        }, Gui)
+        round(vf, 10)
+        new("UIStroke", { Color = C.accent, Transparency = 0.5, Thickness = 1 }, vf)
+        local vTitle = label(vf, "Hasil dump", 10, 4, 220, 20, 12, C.white, Enum.Font.GothamBold)
+        vTitle.ZIndex = 51
+        local sf = new("ScrollingFrame", {
+            BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(8, 28), Size = UDim2.fromOffset(324, 222),
+            ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 51,
+        }, vf)
+        round(sf, 6)
+        local tb = new("TextBox", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(4, 2), Size = UDim2.new(1, -10, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y, MultiLine = true, TextWrapped = true, ClearTextOnFocus = false,
+            TextEditable = true, Text = "", Font = Enum.Font.Code, TextSize = 11, TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 52,
+        }, sf)
+        local pageLbl = label(vf, "", 236, 4, 96, 20, 11, C.sub)
+        pageLbl.TextXAlignment = Enum.TextXAlignment.Right
+        pageLbl.ZIndex = 51
+
+        local pagesTxt, cur = {}, 1
+        local function showPage(i)
+            if #pagesTxt == 0 then return end
+            cur = math.clamp(i, 1, #pagesTxt)
+            tb.Text = pagesTxt[cur]
+            sf.CanvasPosition = Vector2.new(0, 0)
+            pageLbl.Text = ("hal %d/%d"):format(cur, #pagesTxt)
+        end
+        local function flash(b, txt, base)
+            b.Text = txt
+            task.delay(1.5, function() if b.Parent then b.Text = base end end)
+        end
+        local function vbtn(text, x, y, w, color, cb)
+            local b = button(vf, text, x, y, w, 28, color, cb)
+            b.ZIndex = 51
+            b.TextSize = 11
+            return b
+        end
+        vbtn("<", 8, 256, 36, C.card2, function() showPage(cur - 1) end)
+        vbtn(">", 48, 256, 36, C.card2, function() showPage(cur + 1) end)
+        vbtn("SALIN HALAMAN", 88, 256, 120, C.accent, function(b)
+            local m = P.CopyText(pagesTxt[cur] or "")
+            flash(b, m and "TERSALIN" or "GAGAL", "SALIN HALAMAN")
+        end)
+        vbtn("SALIN SEMUA", 212, 256, 120, C.green, function(b)
+            local m = P.CopyText(P.DumpText or "")
+            flash(b, m and "TERSALIN" or "GAGAL", "SALIN SEMUA")
+        end)
+        local info2 = label(vf, "", 8, 290, 250, 34, 10, C.sub)
+        info2.TextWrapped, info2.TextTruncate, info2.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
+        info2.ZIndex = 51
+        vbtn("TUTUP", 262, 292, 70, Color3.fromRGB(150, 60, 60), function() vf.Visible = false end)
+
+        -- bagi teks per halaman (maks 6000 huruf, putus di batas baris)
+        function P.OpenViewer(text)
+            pagesTxt = {}
+            local chunk, n = {}, 0
+            for line in (text .. "\n"):gmatch("(.-)\n") do
+                if n + #line + 1 > 6000 and #chunk > 0 then
+                    pagesTxt[#pagesTxt + 1] = table.concat(chunk, "\n")
+                    chunk, n = {}, 0
+                end
+                chunk[#chunk + 1] = line
+                n = n + #line + 1
+            end
+            if #chunk > 0 then pagesTxt[#pagesTxt + 1] = table.concat(chunk, "\n") end
+            vTitle.Text = ("Hasil dump (%d huruf)"):format(#text)
+            info2.Text = "Clipboard executor: " .. tostring(P.ClipHave or "?") .. (P.DumpFile and ("\nFile: " .. P.DumpFile) or "\nFile: tidak tersimpan")
+            vf.Visible = true
+            showPage(1)
+        end
+    end
 
     ---------------------------------------------------------------
     -- minimize + loop pembaruan (hanya tab yang terbuka yang diperbarui)
