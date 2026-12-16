@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.17"
+-- N4TH_VERSION = "1.5.18"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,13 +17,14 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.18: tombol DUMP TAG & TITLE (isi tag nama + pencarian title Dr./Legendary di GUI, ReplicatedStorage, memori)
 --   * v1.5.17: watermark nama @T-0R (panel + tag di atas karakter), dijaga tiap frame agar tidak balik ke nama asli
 --   * v1.5.16: watermark nama @T-0R (panel kiri atas + tag di atas karakter)
 --   * v1.5.14: titik drop SEED: seed hasil break 200 -> drop di titik seed, lanjut break; selesai break seed diambil lagi untuk tanam
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.17"
+local N4TH_VERSION = "1.5.18"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3330,6 +3331,126 @@ function P.Cleanup()
     if Gui then pcall(function() Gui:Destroy() end) end
 end
 
+---------------------------------------------------------------------
+-- DUMP TAG & TITLE: isi tag nama + pencarian title (Dr., Legendary, dst) di GUI, ReplicatedStorage, memori
+---------------------------------------------------------------------
+local TITLE_PATS = { "title", "gelar", "legend", "rank", "badge", "prefix", "^dr%.?$", "^dr%. " }
+local function titleMatch(str)
+    if type(str) ~= "string" or str == "" then return false end
+    str = str:lower()
+    for _, p in ipairs(TITLE_PATS) do
+        if str:find(p) then return true end
+    end
+    return false
+end
+
+local function describeObj(o)
+    local t = o.ClassName .. " '" .. o.Name .. "'"
+    if o:IsA("GuiObject") then t = t .. " vis=" .. tostring(o.Visible) end
+    if o:IsA("TextLabel") or o:IsA("TextButton") then t = t .. (" text=%q"):format(o.Text) end
+    if o:IsA("ImageLabel") or o:IsA("ImageButton") then t = t .. " img=" .. tostring(o.Image):sub(1, 60) end
+    return t
+end
+
+function P.DumpTags()
+    local out = {}
+    local function add(s) out[#out + 1] = s end
+    add("== N4TH TAG DUMP v" .. N4TH_VERSION .. " ==")
+
+    -- 1. isi tag nama di atas karakter
+    local tag = (NameFx.tag and NameFx.tag.holder) or select(1, nameHolders())
+    if tag then
+        add("[TAG] holder: " .. tag:GetFullName())
+        for _, c in ipairs(tag:GetChildren()) do
+            add("  isi: " .. describeObj(c) .. " (" .. #c:GetChildren() .. " anak)")
+        end
+        local par = tag.Parent
+        if par then
+            add("[TAG] sibling di " .. par:GetFullName() .. ":")
+            for _, c in ipairs(par:GetChildren()) do
+                if c.Name ~= "Tiles" then add("  " .. describeObj(c) .. " (" .. #c:GetChildren() .. " anak)") end
+            end
+        end
+    else
+        add("[TAG] holder tidak ketemu")
+    end
+
+    -- 2. cari elemen berbau title di seluruh GUI (lewati Tiles & GUI script ini)
+    add("[GUI] pencarian elemen title/Dr./Legendary:")
+    local found, cap = 0, 60
+    local function walk(o, depth)
+        if depth > 12 or found >= cap then return end
+        for _, c in ipairs(o:GetChildren()) do
+            if c.Name ~= "Tiles" and c ~= Gui then
+                local hit = titleMatch(c.Name)
+                if not hit and (c:IsA("TextLabel") or c:IsA("TextButton")) then hit = titleMatch(c.Text) end
+                if hit and found < cap then
+                    found = found + 1
+                    add("  " .. c:GetFullName() .. " | " .. describeObj(c))
+                end
+                walk(c, depth + 1)
+            end
+        end
+    end
+    walk(PlayerGui, 0)
+    if found == 0 then add("  (tidak ada)") end
+
+    -- 3. cari modul/folder title di ReplicatedStorage
+    add("[RS] pencarian di ReplicatedStorage:")
+    local rsFound, n = 0, 0
+    for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
+        n = n + 1
+        if n % 500 == 0 then task.wait() end
+        if titleMatch(o.Name) and rsFound < 40 then
+            rsFound = rsFound + 1
+            add("  " .. o:GetFullName() .. " | " .. o.ClassName)
+        end
+    end
+    if rsFound == 0 then add("  (tidak ada)") end
+
+    -- 4. cari tabel data di memori yang berisi teks Legendary / Dr.
+    add("[GC] tabel yang memuat teks title:")
+    local gcFound = 0
+    if getgc_ then
+        local okGc, gc = pcall(getgc_, true)
+        if okGc and type(gc) == "table" then
+            for i, v in ipairs(gc) do
+                if i % 2000 == 0 then task.wait() end
+                if gcFound >= 15 then break end
+                if type(v) == "table" then
+                    local ok = pcall(function()
+                        local hits, seen = {}, 0
+                        for k, val in pairs(v) do
+                            seen = seen + 1
+                            if seen > 80 then break end
+                            if type(val) == "string" then
+                                local l = val:lower()
+                                if l == "legendary" or l == "dr." or l == "dr" then
+                                    hits[#hits + 1] = tostring(k) .. "=" .. val
+                                end
+                            end
+                        end
+                        if #hits > 0 then
+                            gcFound = gcFound + 1
+                            add("  tabel #" .. gcFound .. ": " .. table.concat(hits, ", "))
+                        end
+                    end)
+                    if not ok then break end
+                end
+            end
+        end
+    else
+        add("  (getgc tidak tersedia)")
+    end
+    if gcFound == 0 then add("  (tidak ada)") end
+
+    local text = table.concat(out, "\n")
+    for _, line in ipairs(out) do print(line) end
+    local copied = false
+    if type(setclipboard) == "function" then copied = pcall(setclipboard, text) end
+    return #out, copied
+end
+
 local function buildUI()
     local parent = (type(gethui) == "function" and gethui()) or PlayerGui
     Gui = Instance.new("ScreenGui")
@@ -3337,7 +3458,7 @@ local function buildUI()
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
     local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(246, 500), UDim2.new(0, 12, 0.5, -250)
+    f.Size, f.Position = UDim2.fromOffset(246, 532), UDim2.new(0, 12, 0.5, -266)
     f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
     f.Active, f.Draggable = true, true
     f.Parent = Gui
@@ -3544,7 +3665,29 @@ local function buildUI()
             if not okUpdate then warn("[n4th-plant] " .. tostring(message)) end
         end)
     end)
-    info.Size, info.Position = UDim2.new(1, -16, 0, 112), UDim2.fromOffset(8, 377)
+    local dumpBtn = Instance.new("TextButton")
+    dumpBtn.Size, dumpBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 377)
+    dumpBtn.BackgroundColor3, dumpBtn.BorderSizePixel = Color3.fromRGB(90, 70, 130), 0
+    dumpBtn.Font, dumpBtn.TextSize, dumpBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
+    dumpBtn.Text, dumpBtn.Parent = "DUMP TAG & TITLE (console + salin)", f
+    Instance.new("UICorner", dumpBtn).CornerRadius = UDim.new(0, 6)
+    dumpBtn.MouseButton1Click:Connect(function()
+        if dumpBtn:GetAttribute("Busy") then return end
+        dumpBtn:SetAttribute("Busy", true)
+        dumpBtn.Text = "MENCARI..."
+        task.spawn(function()
+            local ok, lines, copied = pcall(P.DumpTags)
+            if ok then
+                P.UpdateStatus = ("Dump %d baris%s"):format(lines, copied and " (disalin ke clipboard)" or " (lihat console)")
+            else
+                P.UpdateStatus = "Dump gagal: " .. tostring(lines)
+                warn("[n4th-plant] dump: " .. tostring(lines))
+            end
+            dumpBtn.Text = "DUMP TAG & TITLE (console + salin)"
+            dumpBtn:SetAttribute("Busy", false)
+        end)
+    end)
+    info.Size, info.Position = UDim2.new(1, -16, 0, 118), UDim2.fromOffset(8, 408)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
