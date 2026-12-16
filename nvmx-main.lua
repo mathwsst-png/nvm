@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.19"
+-- N4TH_VERSION = "1.5.20"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.20: tag nama dicari di seluruh GameGui (tanpa Camera): cocokkan jumlah huruf GameName + terdekat ke tengah layar
 --   * v1.5.19: dump diperluas: struktur Camera, kandidat tag, isi TitleList/BadgeList/TitleState, konteks tabel GC
 --   * v1.5.18: tombol DUMP TAG & TITLE (isi tag nama + pencarian title Dr./Legendary di GUI, ReplicatedStorage, memori)
 --   * v1.5.17: watermark nama @T-0R (panel + tag di atas karakter), dijaga tiap frame agar tidak balik ke nama asli
@@ -25,7 +26,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.19"
+local N4TH_VERSION = "1.5.20"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3149,41 +3150,59 @@ local NAME_FONT = Enum.Font.FredokaOne
 
 -- Cari tag nama di atas karakter sendiri: telusuri GUI (lewati "Tiles" yang isinya ribuan tile),
 -- kumpulkan semua "BitmapText", pilih yang paling dekat ke tengah PlayerView (= karakter kita).
-local lastWide, lastTagPath = 0, nil
-local function scanBitmap(root, center)
-    local best, bestD
+local lastTagPath = nil
+
+-- Kumpulkan semua "BitmapText" di GameGui (lewati Tiles & container raksasa).
+-- holder = induk BitmapText; letters = jumlah anak GuiObject di dalam BitmapText (huruf nama).
+local function collectTags(root)
+    local list = {}
     local function walk(o, depth)
-        if depth > 6 then return end
-        for _, c in ipairs(o:GetChildren()) do
-            if c.Name ~= "Tiles" then
-                if c.Name == "BitmapText" and c:IsA("GuiObject") and o:IsA("GuiObject") then
-                    local d = center and ((o.AbsolutePosition + o.AbsoluteSize / 2) - center).Magnitude or 0
-                    if not bestD or d < bestD then best, bestD = o, d end
+        if depth > 10 then return end
+        local kids = o:GetChildren()
+        if #kids > 300 then return end
+        for _, c in ipairs(kids) do
+            if c.Name == "BitmapText" then
+                if o:IsA("GuiObject") then
+                    local letters = 0
+                    for _, l in ipairs(c:GetChildren()) do
+                        if l:IsA("GuiObject") then letters = letters + 1 end
+                    end
+                    list[#list + 1] = { holder = o, letters = letters }
                 end
+            elseif c.Name ~= "Tiles" then
                 walk(c, depth + 1)
             end
         end
     end
     walk(root, 0)
-    return best
+    return list
+end
+
+-- Urutkan kandidat: nama game kita (atribut GameName) menentukan jumlah huruf yang cocok,
+-- lalu yang paling dekat ke tengah layar (kamera mengikuti karakter kita).
+local function rankTags(list)
+    local cam = workspace.CurrentCamera
+    local center = cam and (cam.ViewportSize / 2) or nil
+    local gn = LocalPlayer:GetAttribute("GameName")
+    local n = type(gn) == "string" and #gn or -1
+    for _, e in ipairs(list) do
+        local h = e.holder
+        e.dist = center and ((h.AbsolutePosition + h.AbsoluteSize / 2) - center).Magnitude or 0
+        e.score = e.dist + (e.letters == n and 0 or 100000)
+    end
+    table.sort(list, function(x, y) return x.score < y.score end)
+    return list, n
 end
 
 local function nameHolders()
     local gg = PlayerGui:FindFirstChild("GameGui")
-    local world = gg and gg:FindFirstChild("World")
-    local cam = world and world:FindFirstChild("Camera")
     local chat = PlayerGui:FindFirstChild("ChatGui")
     local hud = chat and chat:FindFirstChild("HUD")
     local panel = hud and hud:FindFirstChild("PlayerPanel")
-    local pv = cam and cam:FindFirstChild("PlayerView")
-    local center = pv and (pv.AbsolutePosition + pv.AbsoluteSize / 2)
-    local tag = cam and cam:FindFirstChild("NameTag")
-    if not (tag and tag:FindFirstChild("BitmapText")) then
-        tag = cam and scanBitmap(cam, center)
-        if not tag and gg and os.clock() - lastWide > 5 then -- cadangan: seluruh GameGui (jarang)
-            lastWide = os.clock()
-            tag = scanBitmap(gg, center)
-        end
+    local tag
+    if gg then
+        local list = rankTags(collectTags(gg))
+        tag = list[1] and list[1].holder
     end
     if tag then
         local path = tag:GetFullName()
@@ -3376,47 +3395,36 @@ function P.DumpTags()
         add("[TAG] holder tidak ketemu")
     end
 
-    -- 1b. struktur Camera (tanpa isi Tiles) + semua kandidat tag nama
-    lastWide = 0
-    add("[CAM] struktur GameGui.World.Camera:")
+    -- 1b. struktur GameGui + semua kandidat tag nama (BitmapText)
+    add("[GG] struktur GameGui (kedalaman maks 4, container >300 anak dilewati):")
     do
         local gg = PlayerGui:FindFirstChild("GameGui")
-        local world = gg and gg:FindFirstChild("World")
-        local cam = world and world:FindFirstChild("Camera")
-        if not cam then
-            add("  (Camera tidak ada)")
+        if not gg then
+            add("  (GameGui tidak ada)")
         else
             local lines = 0
             local function tree(o, depth)
-                if depth > 5 or lines >= 140 then return end
+                if depth > 4 or lines >= 120 then return end
                 for _, c in ipairs(o:GetChildren()) do
-                    if lines >= 140 then return end
+                    if lines >= 120 then return end
                     lines = lines + 1
-                    if c.Name == "Tiles" then
-                        add(("  "):rep(depth + 1) .. "Tiles (" .. #c:GetChildren() .. " anak, dilewati)")
-                    else
-                        add(("  "):rep(depth + 1) .. describeObj(c) .. " (" .. #c:GetChildren() .. " anak)")
-                        tree(c, depth + 1)
-                    end
+                    local n = #c:GetChildren()
+                    add(("  "):rep(depth + 1) .. describeObj(c) .. " (" .. n .. " anak)")
+                    if n <= 300 and c.Name ~= "Tiles" and c.Name ~= "BitmapText" then tree(c, depth + 1) end
                 end
             end
-            tree(cam, 0)
-            local pv = cam:FindFirstChild("PlayerView")
-            local center = pv and (pv.AbsolutePosition + pv.AbsoluteSize / 2)
-            add("[CAM] pusat PlayerView: " .. tostring(center))
-            local function cands(o, depth)
-                if depth > 8 then return end
-                for _, c in ipairs(o:GetChildren()) do
-                    if c.Name ~= "Tiles" then
-                        if c.Name == "BitmapText" and o:IsA("GuiObject") then
-                            local d = center and ((o.AbsolutePosition + o.AbsoluteSize / 2) - center).Magnitude or -1
-                            add(("  kandidat tag: %s | pos=%s size=%s jarak=%.0f"):format(o:GetFullName(), tostring(o.AbsolutePosition), tostring(o.AbsoluteSize), d))
-                        end
-                        cands(c, depth + 1)
-                    end
+            tree(gg, 0)
+            local list, n = rankTags(collectTags(gg))
+            add("[TAGS] GameName=" .. tostring(LocalPlayer:GetAttribute("GameName")) .. " (panjang " .. n .. "), kandidat BitmapText: " .. #list)
+            for i, e in ipairs(list) do
+                if i > 12 then break end
+                add(("  #%d %s | huruf=%d pos=%s size=%s jarak=%.0f skor=%.0f"):format(
+                    i, e.holder:GetFullName(), e.letters, tostring(e.holder.AbsolutePosition),
+                    tostring(e.holder.AbsoluteSize), e.dist, e.score))
+                if i == 1 then
+                    for _, c in ipairs(e.holder:GetChildren()) do add("     isi holder: " .. describeObj(c)) end
                 end
             end
-            cands(cam, 0)
         end
     end
 
