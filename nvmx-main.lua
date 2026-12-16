@@ -3143,6 +3143,28 @@ local NAME_COLORS = ColorSequence.new({
 })
 local NAME_FONT = Enum.Font.FredokaOne
 
+-- Cari tag nama di atas karakter sendiri: semua "BitmapText" di dalam Camera (kecuali Tiles),
+-- pilih yang paling dekat ke tengah PlayerView (= karakter kita), bukan pemain lain.
+local function ownTagHolder(cam)
+    local pv = cam:FindFirstChild("PlayerView")
+    local center = pv and (pv.AbsolutePosition + pv.AbsoluteSize / 2)
+    local best, bestD
+    for _, child in ipairs(cam:GetChildren()) do
+        if child.Name ~= "Tiles" then
+            local list = child:GetDescendants()
+            list[#list + 1] = child
+            for _, o in ipairs(list) do
+                if o.Name == "BitmapText" and o.Parent and o.Parent:IsA("GuiObject") then
+                    local h = o.Parent
+                    local d = center and ((h.AbsolutePosition + h.AbsoluteSize / 2) - center).Magnitude or 0
+                    if not bestD or d < bestD then best, bestD = h, d end
+                end
+            end
+        end
+    end
+    return best
+end
+
 local function nameHolders()
     local gg = PlayerGui:FindFirstChild("GameGui")
     local world = gg and gg:FindFirstChild("World")
@@ -3150,7 +3172,9 @@ local function nameHolders()
     local chat = PlayerGui:FindFirstChild("ChatGui")
     local hud = chat and chat:FindFirstChild("HUD")
     local panel = hud and hud:FindFirstChild("PlayerPanel")
-    return cam and cam:FindFirstChild("NameTag"), panel and panel:FindFirstChild("Name")
+    local tag = cam and (cam:FindFirstChild("NameTag") or ownTagHolder(cam))
+    if tag and not tag:FindFirstChild("BitmapText") and cam then tag = ownTagHolder(cam) or tag end
+    return tag, panel and panel:FindFirstChild("Name")
 end
 
 local function textWidth(text, size)
