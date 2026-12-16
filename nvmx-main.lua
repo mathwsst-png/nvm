@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.14"
+-- N4TH_VERSION = "1.5.15"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -21,7 +21,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.14"
+local N4TH_VERSION = "1.5.15"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -1540,7 +1540,7 @@ local function alignDrop(dx, dy, face, cond)
     local prevCond = MoveCond
     MoveCond = cond
     Input.active = true
-    if face and cond() and standable(dx - face, dy) and not solidAt(dx - face, dy - 1) then
+    if face and cond() and standable(dx - face, dy) then
         local st = playerState()
         if st and not (floor(st.x) == dx - face and floor(st.y - 0.475) == dy) then
             walkToTile(dx - face, dy, 10, cond)
@@ -1584,7 +1584,7 @@ local function readMark(withFace)
     local face = withFace and ((st.facing or 1) < 0 and -1 or 1) or nil
     local x, y = floor(st.x), floor(st.y - 0.475)
     if not realSupport(x, y) then return nil, ("Tile (%d,%d) tidak punya pijakan; berdiri di tengah block"):format(x, y) end
-    if solidAt(x, y) or solidAt(x, y - 1) then return nil, "Tile berdiri tertutup block" end
+    if solidAt(x, y) then return nil, "Tile berdiri tertutup block" end -- block di atas kepala boleh (karakter 1 tile)
     P.Status = "Menyelaraskan posisi..."
     local cond = function() return alive() end
     local ok = false
@@ -2015,7 +2015,7 @@ function doDrop(limitArg, point, itemsOverride)
     Input.active = true
     -- jalan ke tile satu langkah di belakang titik drop, supaya masuk dari sisi yang benar
     local tx, ty = d.x, d.y
-    if face and standable(d.x - face, d.y) and not solidAt(d.x - face, d.y - 1) then tx = d.x - face end
+    if face and standable(d.x - face, d.y) then tx = d.x - face end
     local ok = walkToTile(tx, ty, 60)
     local why = (not ok) and "tidak bisa jalan ke titik drop" or nil
     if ok and live() then
