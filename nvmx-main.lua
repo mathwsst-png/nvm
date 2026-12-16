@@ -1,5 +1,5 @@
--- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.22"
+-- T-0R | Auto Plant Cycle
+-- N4TH_VERSION = "1.5.23"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.23: rebrand T-0R + UI baru (5 tab: Utama, Titik, Break, Title, Lain), lebih ringan & rapi
 --   * v1.5.22: tombol minimize (- / +) untuk membuka/menutup isi UI
 --   * v1.5.21: pemilih title tampilan (Legendary, Dr., dst + ketik sendiri), hanya di layar sendiri
 --   * v1.5.20: tag nama dicari di seluruh GameGui (tanpa Camera): cocokkan jumlah huruf GameName + terdekat ke tengah layar
@@ -28,7 +29,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.22"
+local N4TH_VERSION = "1.5.23"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -95,10 +96,10 @@ local LocalPlayer = Players.LocalPlayer
 do
     local t0 = os.clock()
     while not LocalPlayer and os.clock() - t0 < 15 do task.wait(0.1) LocalPlayer = Players.LocalPlayer end
-    assert(LocalPlayer, "[n4th-plant] LocalPlayer belum ada")
+    assert(LocalPlayer, "[T-0R] LocalPlayer belum ada")
 end
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
-assert(PlayerGui, "[n4th-plant] PlayerGui tidak ketemu")
+assert(PlayerGui, "[T-0R] PlayerGui tidak ketemu")
 if not game:IsLoaded() then game.Loaded:Wait() end
 do
     local t0 = os.clock()
@@ -2729,7 +2730,7 @@ local function startGridCollector(tiles)
                     end
                 end
             end)
-            if not ok then warn("[n4th-plant] collector: " .. tostring(err)) end
+            if not ok then warn("[T-0R] collector: " .. tostring(err)) end
             task.wait(0.1)
         end
         if P.GridCollect == token then P.GridCollect = nil end
@@ -2776,7 +2777,7 @@ local function startAutoCollector()
             end)
             if not ok and os.clock() - (P.CollectErrAt or -10) >= 10 then
                 P.CollectErrAt = os.clock()
-                warn("[n4th-plant] auto collect: " .. tostring(err))
+                warn("[T-0R] auto collect: " .. tostring(err))
             end
             task.wait(0.1)
         end
@@ -3083,7 +3084,7 @@ function P.Start(fresh)
     task.spawn(function()
         while live() do
             local ok, err = pcall(step)
-            if not ok then P.Status = "Error: " .. tostring(err):sub(1, 120) warn("[n4th-plant] " .. tostring(err)) task.wait(1) end
+            if not ok then P.Status = "Error: " .. tostring(err):sub(1, 120) warn("[T-0R] " .. tostring(err)) task.wait(1) end
         end
         releaseInput()
         Input.active = false
@@ -3225,7 +3226,7 @@ local function nameHolders()
         local path = tag:GetFullName()
         if path ~= lastTagPath then
             lastTagPath = path
-            print("[n4th-plant] tag nama ketemu: " .. path)
+            print("[T-0R] tag nama ketemu: " .. path)
         end
     end
     return tag, panel and panel:FindFirstChild("Name")
@@ -3581,66 +3582,132 @@ end
 local function buildUI()
     local parent = (type(gethui) == "function" and gethui()) or PlayerGui
     Gui = Instance.new("ScreenGui")
-    Gui.Name = "n4thPlant"
+    Gui.Name = "T0RPlant"
     Gui.ResetOnSpawn = false
     Gui.Parent = parent
-    local f = Instance.new("Frame")
-    f.Size, f.Position = UDim2.fromOffset(246, 532), UDim2.new(0, 12, 0.5, -266)
-    f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
-    f.Active, f.Draggable = true, true
-    f.Parent = Gui
-    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
-    local title = Instance.new("TextLabel")
-    title.Size, title.Position = UDim2.new(1, -12, 0, 22), UDim2.fromOffset(8, 4)
-    title.BackgroundTransparency, title.TextXAlignment = 1, Enum.TextXAlignment.Left
-    title.Font, title.TextSize, title.TextColor3 = Enum.Font.GothamBold, 14, Color3.new(1, 1, 1)
-    title.Text, title.Parent = "n4th | Auto Plant", f
-    local versionLabel = Instance.new("TextLabel")
-    versionLabel.Size, versionLabel.Position = UDim2.new(1, -16, 0, 16), UDim2.fromOffset(8, 25)
-    versionLabel.BackgroundTransparency = 1
-    versionLabel.Font, versionLabel.TextSize = Enum.Font.Gotham, 10
-    versionLabel.TextColor3, versionLabel.TextXAlignment = Color3.fromRGB(150, 160, 175), Enum.TextXAlignment.Left
-    versionLabel.Text, versionLabel.Parent = "VERSION " .. N4TH_VERSION, f
-    local btn = Instance.new("TextButton")
-    btn.Size, btn.Position = UDim2.fromOffset(112, 28), UDim2.fromOffset(8, 44)
-    btn.BackgroundColor3, btn.BorderSizePixel = Color3.fromRGB(46, 160, 90), 0
-    btn.Font, btn.TextSize, btn.TextColor3 = Enum.Font.GothamBold, 14, Color3.new(1, 1, 1)
-    btn.Text, btn.Parent = "START", f
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-    local restartBtn = Instance.new("TextButton")
-    restartBtn.Size, restartBtn.Position = UDim2.fromOffset(112, 28), UDim2.fromOffset(126, 44)
-    restartBtn.BackgroundColor3, restartBtn.BorderSizePixel = Color3.fromRGB(60, 110, 190), 0
-    restartBtn.Font, restartBtn.TextSize, restartBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    restartBtn.Text, restartBtn.Parent = "MULAI DARI AWAL", f
-    Instance.new("UICorner", restartBtn).CornerRadius = UDim.new(0, 6)
-    restartBtn.MouseButton1Click:Connect(function() P.Restart() end)
-    local info = Instance.new("TextLabel")
-    -- pilihan tanah: [Filter] [Dirt] [Wood]
-    local function toggle(text, key, x, w)
-        local b = Instance.new("TextButton")
-        b.Size, b.Position = UDim2.fromOffset(w, 24), UDim2.fromOffset(x, 77)
-        b.BorderSizePixel, b.Font, b.TextSize = 0, Enum.Font.GothamBold, 12
-        b.TextColor3, b.Parent = Color3.new(1, 1, 1), f
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+
+    ---------------------------------------------------------------
+    -- T-0R UI: ringan (tanpa animasi), 5 tab, satu loop update 4x/detik
+    ---------------------------------------------------------------
+    local C = {
+        bg = Color3.fromRGB(17, 17, 23), card = Color3.fromRGB(27, 27, 37), card2 = Color3.fromRGB(40, 40, 56),
+        accent = Color3.fromRGB(124, 92, 255), green = Color3.fromRGB(46, 190, 110), red = Color3.fromRGB(225, 80, 80),
+        amber = Color3.fromRGB(205, 145, 40), lime = Color3.fromRGB(100, 165, 70), teal = Color3.fromRGB(45, 160, 160),
+        text = Color3.fromRGB(236, 236, 246), sub = Color3.fromRGB(140, 146, 168), off = Color3.fromRGB(52, 52, 68),
+        white = Color3.new(1, 1, 1),
+    }
+    local W, PAD, IW = 280, 10, 260
+
+    local function new(class, props, par)
+        local o = Instance.new(class)
+        for k, v in pairs(props) do o[k] = v end
+        o.Parent = par
+        return o
+    end
+    local function round(o, r)
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, r or 8)
+        c.Parent = o
+    end
+    local function label(par, text, x, y, w, h, size, color, font)
+        return new("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+            Text = text, TextSize = size or 11, TextColor3 = color or C.text, Font = font or Enum.Font.Gotham,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, par)
+    end
+    local function button(par, text, x, y, w, h, color, cb)
+        local b = new("TextButton", {
+            BackgroundColor3 = color, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+            Text = text, TextSize = 12, TextColor3 = C.white, Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, par)
+        round(b, 8)
+        if cb then b.MouseButton1Click:Connect(function() cb(b) end) end
+        return b
+    end
+    local function setText(o, t) if o.Text ~= t then o.Text = t end end
+    local function setColor(o, c) if o.BackgroundColor3 ~= c then o.BackgroundColor3 = c end end
+    local function note(par, text, y, h)
+        local l = label(par, text, 0, y, IW, h, 10, C.sub)
+        l.TextWrapped, l.TextYAlignment, l.TextTruncate = true, Enum.TextYAlignment.Top, Enum.TextTruncate.None
+        return l
+    end
+
+    -- bingkai utama + header
+    local fullH = 384
+    local f = new("Frame", {
+        BackgroundColor3 = C.bg, BorderSizePixel = 0, Size = UDim2.fromOffset(W, fullH),
+        Position = UDim2.new(0, 12, 0.5, -fullH / 2), Active = true, Draggable = true,
+    }, Gui)
+    round(f, 12)
+    new("UIStroke", { Color = C.accent, Transparency = 0.7, Thickness = 1 }, f)
+
+    local head = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(W, 42) }, f)
+    local brand = label(head, "T-0R", 12, 3, 120, 24, 20, C.white, Enum.Font.GothamBlack)
+    new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(175, 125, 255), Color3.fromRGB(70, 205, 255)) }, brand)
+    label(head, "Auto Plant  |  v" .. N4TH_VERSION, 12, 26, 200, 12, 10, C.sub)
+
+    local body = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 42), Size = UDim2.fromOffset(W, fullH - 42) }, f)
+
+    -- status
+    local pill = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(PAD, 0), Size = UDim2.fromOffset(IW, 28) }, body)
+    round(pill, 8)
+    local dot = new("Frame", { BackgroundColor3 = C.sub, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(8, 8) }, pill)
+    round(dot, 4)
+    local statusLbl = label(pill, "-", 26, 0, IW - 34, 28, 11, C.text)
+
+    -- tab
+    local TABS = { "Utama", "Titik", "Break", "Title", "Lain" }
+    local pages, tabBtns, curTab = {}, {}, "Utama"
+    local refreshUI
+    local function showTab(name)
+        curTab = name
+        for n, pg in pairs(pages) do pg.Visible = (n == name) end
+        for n, b in pairs(tabBtns) do
+            b.BackgroundColor3 = (n == name) and C.accent or C.card
+            b.TextColor3 = (n == name) and C.white or C.sub
+        end
+        G.N4TH_PlantTab = name
+        if refreshUI then refreshUI() end
+    end
+    for i, name in ipairs(TABS) do
+        local b = button(body, name, PAD + (i - 1) * 52, 34, 48, 26, C.card, function() showTab(name) end)
+        b.TextSize = 11
+        tabBtns[name] = b
+        pages[name] = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(PAD, 68), Size = UDim2.fromOffset(IW, 266), Visible = false }, body)
+    end
+
+    ---------------------------------------------------------------
+    -- TAB UTAMA
+    ---------------------------------------------------------------
+    local pU = pages.Utama
+    local btn = button(pU, "START", 0, 0, IW, 40, C.green, function()
+        if P.Running then P.Stop() else P.Start() end
+    end)
+    btn.TextSize = 15
+    button(pU, "MULAI DARI AWAL", 0, 46, IW, 28, C.card2, function() P.Restart() end)
+
+    local function toggle(par, text, key, x, y, w)
+        local b
         local function paint()
             local on = P.Config[key]
             b.Text = text .. (on and ": ON" or ": OFF")
-            b.BackgroundColor3 = on and Color3.fromRGB(60, 110, 190) or Color3.fromRGB(70, 70, 80)
+            b.BackgroundColor3 = on and C.accent or C.off
         end
-        b.MouseButton1Click:Connect(function() P.Config[key] = not P.Config[key] paint() end)
+        b = button(par, text, x, y, w, 26, C.off, function()
+            P.Config[key] = not P.Config[key]
+            paint()
+        end)
+        b.TextSize = 11
         paint()
+        return b
     end
-    toggle("Hanya tanah", "GroundFilter", 8, 100)
-    toggle("Dirt", "PlantDirt", 112, 54)
-    toggle("Wood", "PlantWood", 170, 52)
-    -- pilih seed: klik untuk ganti (Auto -> seed di inventori satu per satu)
-    local seedBtn = Instance.new("TextButton")
-    seedBtn.Size, seedBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 107)
-    seedBtn.BackgroundColor3, seedBtn.BorderSizePixel = Color3.fromRGB(70, 70, 80), 0
-    seedBtn.Font, seedBtn.TextSize, seedBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    seedBtn.Text, seedBtn.Parent = "Seed: Auto", f
-    Instance.new("UICorner", seedBtn).CornerRadius = UDim.new(0, 6)
-    seedBtn.MouseButton1Click:Connect(function()
+    toggle(pU, "Hanya tanah", "GroundFilter", 0, 80, 108)
+    toggle(pU, "Dirt", "PlantDirt", 114, 80, 70)
+    toggle(pU, "Wood", "PlantWood", 190, 80, 70)
+
+    -- pilih seed: ketuk untuk ganti (Auto -> seed di inventori satu per satu)
+    local seedBtn = button(pU, "Seed: Auto", 0, 112, IW, 28, C.card2, function()
         local ids = P.seedList()
         local cur = P.Config.SeedId
         local nextId, found = nil, (cur == nil)
@@ -3654,83 +3721,80 @@ local function buildUI()
         end
         P.Config.SeedId = nextId          -- lewat seed terakhir -> kembali ke Auto (nil)
     end)
-    -- titik drop blok hasil panen: berdiri di tempatnya lalu klik (klik kanan = hapus)
-    local dropBtn = Instance.new("TextButton")
-    dropBtn.Size, dropBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 138)
-    dropBtn.BackgroundColor3, dropBtn.BorderSizePixel = Color3.fromRGB(150, 110, 40), 0
-    dropBtn.Font, dropBtn.TextSize, dropBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    dropBtn.Text, dropBtn.Parent = "Set titik drop (posisi ini)", f
-    Instance.new("UICorner", dropBtn).CornerRadius = UDim.new(0, 6)
-    dropBtn.MouseButton1Click:Connect(function()
-        if P.Marking then return end
-        P.Marking = true
-        task.spawn(function()
-            local okm, errm = pcall(markDropPoint)
-            P.Marking = false
-            if not okm then P.Status = "Error tandai titik drop: " .. tostring(errm):sub(1, 100) end
-        end)
-    end)
-    dropBtn.MouseButton2Click:Connect(function()
+
+    local statCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 148), Size = UDim2.fromOffset(IW, 114) }, pU)
+    round(statCard, 8)
+    local info = new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(IW - 20, 102),
+        Text = "-", TextSize = 11, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, statCard)
+
+    ---------------------------------------------------------------
+    -- TAB TITIK (drop blok / drop seed / posisi break)
+    ---------------------------------------------------------------
+    local pT = pages.Titik
+    local function markWith(fn, errMsg)
+        return function()
+            if P.Marking then return end
+            P.Marking = true
+            task.spawn(function()
+                local okm, errm = pcall(fn)
+                P.Marking = false
+                if not okm then P.Status = errMsg .. tostring(errm):sub(1, 100) end
+            end)
+        end
+    end
+    local function pointRow(y, color, setFn, clearFn)
+        local b = button(pT, "-", 0, y, IW - 44, 40, color, setFn)
+        b.TextSize, b.TextWrapped, b.TextTruncate = 11, true, Enum.TextTruncate.None
+        b.MouseButton2Click:Connect(clearFn)
+        button(pT, "X", IW - 36, y, 36, 40, C.card2, clearFn)
+        return b
+    end
+    local dropBtn = pointRow(0, C.amber, markWith(markDropPoint, "Error tandai titik drop: "), function()
         P.DropPoint, G.N4TH_PlantDrop = nil, nil
         P.Status = "Titik drop dihapus"
     end)
-    -- titik drop SEED: berdiri di tempatnya lalu klik (klik kanan = hapus)
-    local seedPtBtn = Instance.new("TextButton")
-    seedPtBtn.Size, seedPtBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 169)
-    seedPtBtn.BackgroundColor3, seedPtBtn.BorderSizePixel = Color3.fromRGB(110, 140, 60), 0
-    seedPtBtn.Font, seedPtBtn.TextSize, seedPtBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    seedPtBtn.Text, seedPtBtn.Parent = "Set titik drop SEED", f
-    Instance.new("UICorner", seedPtBtn).CornerRadius = UDim.new(0, 6)
-    seedPtBtn.MouseButton1Click:Connect(function()
-        if P.Marking then return end
-        P.Marking = true
-        task.spawn(function()
-            local okm, errm = pcall(markSeedPoint)
-            P.Marking = false
-            if not okm then P.Status = "Error tandai titik seed: " .. tostring(errm):sub(1, 100) end
-        end)
-    end)
-    seedPtBtn.MouseButton2Click:Connect(function()
+    local seedPtBtn = pointRow(48, C.lime, markWith(markSeedPoint, "Error tandai titik seed: "), function()
         P.SeedPoint, G.N4TH_PlantSeed = nil, nil
         P.Status = "Titik seed dihapus"
     end)
-    -- posisi break (fase break): berdiri di tempat break lalu klik (klik kanan = hapus)
-    local breakBtn = Instance.new("TextButton")
-    breakBtn.Size, breakBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 200)
-    breakBtn.BackgroundColor3, breakBtn.BorderSizePixel = Color3.fromRGB(60, 130, 130), 0
-    breakBtn.Font, breakBtn.TextSize, breakBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    breakBtn.Text, breakBtn.Parent = "Set posisi break (posisi ini)", f
-    Instance.new("UICorner", breakBtn).CornerRadius = UDim.new(0, 6)
-    breakBtn.MouseButton1Click:Connect(function()
-        if P.Marking then return end
-        P.Marking = true
-        task.spawn(function()
-            local okm, errm = pcall(markBreakPoint)
-            P.Marking = false
-            if not okm then P.Status = "Error tandai posisi break: " .. tostring(errm):sub(1, 100) end
-        end)
-    end)
-    breakBtn.MouseButton2Click:Connect(function()
+    local breakBtn = pointRow(96, C.teal, markWith(markBreakPoint, "Error tandai posisi break: "), function()
         P.BreakPoint, G.N4TH_PlantBreak = nil, nil
         P.Status = "Posisi break dihapus"
     end)
-    -- grid tile break: 5x5 di sekitar posisi break (P = posisi karakter), klik untuk pilih / batal
+    note(pT, "Berdiri di posisi yang diinginkan lalu ketuk tombolnya. Tombol X (atau klik kanan) menghapus titik.", 146, 40)
+
+    ---------------------------------------------------------------
+    -- TAB BREAK (fase break + grid tile 5x5)
+    ---------------------------------------------------------------
+    local pB = pages.Break
+    local phaseBtn
+    local function paintPhase()
+        local on = P.Config.BreakPhase
+        phaseBtn.Text = "Fase break: " .. (on and "ON" or "OFF")
+        phaseBtn.BackgroundColor3 = on and C.accent or C.off
+    end
+    phaseBtn = button(pB, "Fase break", 0, 0, IW, 28, C.accent, function()
+        P.Config.BreakPhase = not P.Config.BreakPhase
+        paintPhase()
+    end)
+    paintPhase()
     local gridPaint = {}
     for dy = -2, 2 do
         for dx = -2, 2 do
-            local cell = Instance.new("TextButton")
-            cell.Size = UDim2.fromOffset(20, 20)
-            cell.Position = UDim2.fromOffset(8 + (dx + 2) * 22, 231 + (dy + 2) * 22)
-            cell.BorderSizePixel, cell.Font, cell.TextSize = 0, Enum.Font.GothamBold, 11
-            cell.TextColor3, cell.Parent = Color3.new(1, 1, 1), f
+            local cell = new("TextButton", {
+                BorderSizePixel = 0, Position = UDim2.fromOffset((dx + 2) * 34, 38 + (dy + 2) * 34), Size = UDim2.fromOffset(30, 30),
+                Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.white, Text = "",
+            }, pB)
+            round(cell, 6)
             if dx == 0 and dy == 0 then
-                cell.Text, cell.AutoButtonColor = "P", false
-                cell.BackgroundColor3 = Color3.fromRGB(150, 110, 40)
+                cell.Text, cell.AutoButtonColor, cell.BackgroundColor3 = "P", false, C.amber
             else
                 local key = dx .. "," .. dy
-                cell.Text = ""
                 local function paint()
-                    cell.BackgroundColor3 = P.Grid[key] and Color3.fromRGB(60, 110, 190) or Color3.fromRGB(55, 55, 65)
+                    cell.BackgroundColor3 = P.Grid[key] and C.accent or C.off
                 end
                 cell.MouseButton1Click:Connect(function()
                     P.Grid[key] = (not P.Grid[key]) or nil
@@ -3741,126 +3805,39 @@ local function buildUI()
             end
         end
     end
-    local function sideButton(text, y, color, cb)
-        local b = Instance.new("TextButton")
-        b.Size, b.Position = UDim2.fromOffset(112, 24), UDim2.fromOffset(126, y)
-        b.BackgroundColor3, b.BorderSizePixel = color, 0
-        b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
-        b.Text, b.Parent = text, f
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-        b.MouseButton1Click:Connect(function() cb(b) end)
-        return b
-    end
-    local phaseBtn
-    local function paintPhase()
-        local on = P.Config.BreakPhase
-        phaseBtn.Text = "Fase break: " .. (on and "ON" or "OFF")
-        phaseBtn.BackgroundColor3 = on and Color3.fromRGB(60, 110, 190) or Color3.fromRGB(70, 70, 80)
-    end
-    phaseBtn = sideButton("Fase break", 231, Color3.fromRGB(60, 110, 190), function()
-        P.Config.BreakPhase = not P.Config.BreakPhase
-        paintPhase()
-    end)
-    paintPhase()
-    sideButton("Reset grid", 260, Color3.fromRGB(120, 70, 70), function()
+    button(pB, "Reset grid", 176, 38, 84, 28, Color3.fromRGB(130, 70, 70), function()
         table.clear(P.Grid)
         for _, paint in ipairs(gridPaint) do paint() end
-    end)
-    local gridInfo = Instance.new("TextLabel")
-    gridInfo.Size, gridInfo.Position = UDim2.fromOffset(112, 54), UDim2.fromOffset(126, 289)
-    gridInfo.BackgroundTransparency, gridInfo.TextXAlignment, gridInfo.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
-    gridInfo.Font, gridInfo.TextSize, gridInfo.TextColor3, gridInfo.TextWrapped = Enum.Font.Gotham, 11, Color3.fromRGB(170, 175, 190), true
-    gridInfo.Text, gridInfo.Parent = "", f
-    local updateBtn = Instance.new("TextButton")
-    updateBtn.Size, updateBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 346)
-    updateBtn.BackgroundColor3, updateBtn.BorderSizePixel = Color3.fromRGB(65, 95, 150), 0
-    updateBtn.Font, updateBtn.TextSize, updateBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    updateBtn.Text, updateBtn.Parent = "REFRESH / UPDATE GITHUB", f
-    Instance.new("UICorner", updateBtn).CornerRadius = UDim.new(0, 6)
-    updateBtn.MouseButton1Click:Connect(function()
-        if updateBtn:GetAttribute("Busy") then return end
-        updateBtn:SetAttribute("Busy", true)
-        updateBtn.Text = "CHECKING GITHUB..."
-        P.UpdateStatus = "Memeriksa GitHub..."
-        task.spawn(function()
-            local okUpdate, message, restarted = fetchLatestScript()
-            if not restarted then
-                P.UpdateStatus = message
-                updateBtn.Text = "REFRESH / UPDATE GITHUB"
-                updateBtn:SetAttribute("Busy", false)
-            end
-            if not okUpdate then warn("[n4th-plant] " .. tostring(message)) end
-        end)
-    end)
-    local dumpBtn = Instance.new("TextButton")
-    dumpBtn.Size, dumpBtn.Position = UDim2.new(0.5, -12, 0, 25), UDim2.fromOffset(8, 377)
-    dumpBtn.BackgroundColor3, dumpBtn.BorderSizePixel = Color3.fromRGB(90, 70, 130), 0
-    dumpBtn.Font, dumpBtn.TextSize, dumpBtn.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
-    dumpBtn.Text, dumpBtn.Parent = "DUMP TAG", f
-    Instance.new("UICorner", dumpBtn).CornerRadius = UDim.new(0, 6)
-    dumpBtn.MouseButton1Click:Connect(function()
-        if dumpBtn:GetAttribute("Busy") then return end
-        dumpBtn:SetAttribute("Busy", true)
-        dumpBtn.Text = "MENCARI..."
-        task.spawn(function()
-            local ok, lines, copied = pcall(P.DumpTags)
-            if ok then
-                P.UpdateStatus = ("Dump %d baris%s"):format(lines, copied and " (disalin ke clipboard)" or " (lihat console)")
-            else
-                P.UpdateStatus = "Dump gagal: " .. tostring(lines)
-                warn("[n4th-plant] dump: " .. tostring(lines))
-            end
-            dumpBtn.Text = "DUMP TAG"
-            dumpBtn:SetAttribute("Busy", false)
-        end)
-    end)
-    -- Pemilih title (tampilan di layar sendiri)
-    local titleBtn = Instance.new("TextButton")
-    titleBtn.Size, titleBtn.Position = UDim2.new(0.5, -12, 0, 25), UDim2.new(0.5, 4, 0, 377)
-    titleBtn.BackgroundColor3, titleBtn.BorderSizePixel = Color3.fromRGB(190, 140, 40), 0
-    titleBtn.Font, titleBtn.TextSize, titleBtn.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
-    titleBtn.TextTruncate = Enum.TextTruncate.AtEnd
-    titleBtn.Parent = f
-    Instance.new("UICorner", titleBtn).CornerRadius = UDim.new(0, 6)
+    end).TextSize = 11
+    local gridInfo = new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(176, 74), Size = UDim2.fromOffset(84, 60), Text = "",
+        TextSize = 11, TextColor3 = C.sub, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    }, pB)
+    note(pB, "Ketuk kotak untuk memilih tile yang di-break. P = posisimu.", 212, 30)
 
-    local popup = Instance.new("Frame")
-    popup.Size, popup.Position = UDim2.fromOffset(200, 340), UDim2.fromOffset(252, 0)
-    popup.BackgroundColor3, popup.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
-    popup.Visible, popup.Parent = false, f
-    Instance.new("UICorner", popup).CornerRadius = UDim.new(0, 8)
-
-    local function popBtn(text, color, y)
-        local b = Instance.new("TextButton")
-        b.Size, b.Position = UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y)
-        b.BackgroundColor3, b.BorderSizePixel = color, 0
-        b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
-        b.Text, b.Parent = text, popup
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-        return b
-    end
-    local box = Instance.new("TextBox")
-    box.Size, box.Position = UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 8)
-    box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(40, 40, 50), 0
-    box.Font, box.TextSize, box.TextColor3 = Enum.Font.Gotham, 12, Color3.new(1, 1, 1)
-    box.PlaceholderText, box.ClearTextOnFocus, box.Text = "Ketik title sendiri...", false, P.Title or ""
-    box.Parent = popup
-    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
-    local setBtn = popBtn("PASANG TITLE KETIKAN", Color3.fromRGB(46, 160, 90), 40)
-    local clearBtn = popBtn("HAPUS TITLE", Color3.fromRGB(150, 60, 60), 68)
-    local list = Instance.new("ScrollingFrame")
-    list.Size, list.Position = UDim2.new(1, -16, 1, -104), UDim2.fromOffset(8, 96)
-    list.BackgroundTransparency, list.BorderSizePixel = 1, 0
-    list.ScrollBarThickness, list.CanvasSize = 4, UDim2.new()
-    list.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    list.Parent = popup
-    local layout = Instance.new("UIListLayout", list)
-    layout.Padding = UDim.new(0, 3)
-
+    ---------------------------------------------------------------
+    -- TAB TITLE (tampilan di layar sendiri)
+    ---------------------------------------------------------------
+    local pL = pages.Title
+    local box = new("TextBox", {
+        BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(IW, 28),
+        Text = P.Title or "", PlaceholderText = "Ketik title sendiri...", PlaceholderColor3 = C.sub, ClearTextOnFocus = false,
+        Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
+    }, pL)
+    round(box, 8)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, box)
+    local setBtn = button(pL, "PASANG", 0, 34, 168, 28, C.green)
+    local clearBtn = button(pL, "HAPUS", 174, 34, 86, 28, Color3.fromRGB(150, 60, 60))
+    local list = new("ScrollingFrame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 70), Size = UDim2.fromOffset(IW, 192),
+        ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, pL)
+    new("UIGridLayout", { CellSize = UDim2.fromOffset(122, 26), CellPadding = UDim2.fromOffset(6, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
     local optionBtns = {}
     local function refreshTitle()
-        titleBtn.Text = "TITLE: " .. (P.Title or "-")
         for name, b in pairs(optionBtns) do
-            b.BackgroundColor3 = (P.Title == name) and Color3.fromRGB(190, 140, 40) or Color3.fromRGB(55, 55, 70)
+            b.BackgroundColor3 = (P.Title == name) and C.accent or C.card2
         end
     end
     local function applyTitle(t)
@@ -3868,77 +3845,115 @@ local function buildUI()
         box.Text = P.Title or ""
         refreshTitle()
     end
-    for _, name in ipairs(TITLE_OPTIONS) do
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, -6, 0, 24)
-        b.BackgroundColor3, b.BorderSizePixel = Color3.fromRGB(55, 55, 70), 0
-        b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
-        b.Text, b.Parent = name, list
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    for i, name in ipairs(TITLE_OPTIONS) do
+        local b = new("TextButton", {
+            BackgroundColor3 = C.card2, BorderSizePixel = 0, Text = name, TextSize = 11, TextColor3 = C.white,
+            Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = i,
+        }, list)
+        round(b, 6)
         optionBtns[name] = b
         b.MouseButton1Click:Connect(function() applyTitle(name) end)
     end
     setBtn.MouseButton1Click:Connect(function() applyTitle(box.Text) end)
     clearBtn.MouseButton1Click:Connect(function() applyTitle("") end)
-    titleBtn.MouseButton1Click:Connect(function() popup.Visible = not popup.Visible end)
     refreshTitle()
 
-    info.Size, info.Position = UDim2.new(1, -16, 0, 118), UDim2.fromOffset(8, 408)
-    info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
-    info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
-    info.Text, info.Parent = "-", f
-    -- Minimize: tombol – / + di pojok kanan atas, tersisa hanya judul
-    local minBtn = Instance.new("TextButton")
-    minBtn.Size, minBtn.Position = UDim2.fromOffset(26, 20), UDim2.new(1, -34, 0, 4)
-    minBtn.BackgroundColor3, minBtn.BorderSizePixel = Color3.fromRGB(55, 55, 70), 0
-    minBtn.Font, minBtn.TextSize, minBtn.TextColor3 = Enum.Font.GothamBold, 16, Color3.new(1, 1, 1)
-    minBtn.Text, minBtn.ZIndex, minBtn.Parent = "-", 10, f
-    Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
-    local fullSize, isMin, hiddenKids = f.Size, false, {}
+    ---------------------------------------------------------------
+    -- TAB LAIN (update & dump)
+    ---------------------------------------------------------------
+    local pO = pages.Lain
+    button(pO, "CEK UPDATE (GITHUB)", 0, 0, IW, 30, C.accent, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MEMERIKSA..."
+        P.UpdateStatus = "Memeriksa GitHub..."
+        task.spawn(function()
+            local okUpdate, message, restarted = fetchLatestScript()
+            if not restarted then
+                P.UpdateStatus = message
+                b.Text = "CEK UPDATE (GITHUB)"
+                b:SetAttribute("Busy", false)
+            end
+            if not okUpdate then warn("[T-0R] " .. tostring(message)) end
+        end)
+    end)
+    button(pO, "DUMP TAG & TITLE", 0, 36, IW, 30, C.card2, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MENCARI..."
+        task.spawn(function()
+            local ok, lines, copied = pcall(P.DumpTags)
+            if ok then
+                P.UpdateStatus = ("Dump %d baris%s"):format(lines, copied and " (disalin ke clipboard)" or " (lihat console)")
+            else
+                P.UpdateStatus = "Dump gagal: " .. tostring(lines)
+                warn("[T-0R] dump: " .. tostring(lines))
+            end
+            b.Text = "DUMP TAG & TITLE"
+            b:SetAttribute("Busy", false)
+        end)
+    end)
+    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 74), Size = UDim2.fromOffset(IW, 52) }, pO)
+    round(updCard, 8)
+    local updLbl = new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 44), Text = "-",
+        TextSize = 11, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, updCard)
+    note(pO, "T-0R Auto Plant v" .. N4TH_VERSION .. "\nWatermark & title hanya tampil di layarmu, pemain lain tetap melihat nama asli.", 136, 50)
+
+    ---------------------------------------------------------------
+    -- minimize + loop pembaruan (hanya tab yang terbuka yang diperbarui)
+    ---------------------------------------------------------------
+    local isMin = false
+    local minBtn
     local function setMinimized(on)
         if on == isMin then return end
-        if on then
-            hiddenKids = {}
-            for _, c in ipairs(f:GetChildren()) do
-                if c:IsA("GuiObject") and c ~= title and c ~= minBtn then
-                    hiddenKids[c] = c.Visible
-                    c.Visible = false
-                end
-            end
-            f.Size = UDim2.fromOffset(fullSize.X.Offset, 30)
-            minBtn.Text = "+"
-        else
-            for c, v in pairs(hiddenKids) do
-                if c.Parent then c.Visible = v end
-            end
-            hiddenKids = {}
-            f.Size = fullSize
-            minBtn.Text = "-"
-        end
         isMin = on
+        body.Visible = not on
+        f.Size = UDim2.fromOffset(W, on and 42 or fullH)
+        minBtn.Text = on and "+" or "-"
         G.N4TH_PlantMin = on -- tahan sampai script dijalankan ulang
     end
-    minBtn.MouseButton1Click:Connect(function() setMinimized(not isMin) end)
-    if G.N4TH_PlantMin then setMinimized(true) end
+    minBtn = button(head, "-", W - 38, 9, 28, 24, C.card2, function() setMinimized(not isMin) end)
+    minBtn.TextSize = 16
 
-    btn.MouseButton1Click:Connect(function()
-        if P.Running then P.Stop() else P.Start() end
-    end)
-    task.spawn(function()
-        while alive() and Gui and Gui.Parent do
-            btn.Text = P.Running and "STOP" or (P.HasState and "LANJUT" or "START")
-            btn.BackgroundColor3 = P.Running and Color3.fromRGB(200, 70, 70) or Color3.fromRGB(46, 160, 90)
+    local function faceText(pt)
+        return (pt.face or 1) < 0 and "kiri" or "kanan"
+    end
+    function refreshUI()
+        local running = P.Running
+        setText(statusLbl, tostring(P.Status or "-"))
+        setColor(dot, running and C.green or C.sub)
+        if isMin then return end
+        if curTab == "Utama" then
+            setText(btn, running and "STOP" or (P.HasState and "LANJUT" or "START"))
+            setColor(btn, running and C.red or C.green)
             local sid = P.Config.SeedId
-            seedBtn.Text = sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (klik untuk pilih)"
+            setText(seedBtn, sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (ketuk untuk pilih)")
             local bid = blockOfSeed(sid)
             local blk = bid and (("%s x%d/%d"):format(itemName(bid), invCount(bid), P.Config.DropAt)) or "-"
-            dropBtn.Text = dropPointOk() and ("Titik drop (%d,%d) hadap %s - klik: ganti"):format(P.DropPoint.x, P.DropPoint.y, (P.DropPoint.face or 1) < 0 and "kiri" or "kanan") or "Set titik drop (posisi + arah hadap)"
-            seedPtBtn.Text = seedPointOk() and ("Titik SEED (%d,%d) hadap %s - klik: ganti"):format(P.SeedPoint.x, P.SeedPoint.y, (P.SeedPoint.face or 1) < 0 and "kiri" or "kanan") or "Set titik drop SEED (posisi + arah hadap)"
-            breakBtn.Text = (type(P.BreakPoint) == "table") and ("Posisi break (%d,%d) - klik: ganti"):format(P.BreakPoint.x, P.BreakPoint.y) or "Set posisi break (posisi ini)"
+            setText(info, ("Mode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s\nDi-drop: %d | Diambil: %d\nCollect gagal: %d %s\n%s"):format(
+                tostring(P.Post or P.Phase), P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected,
+                P.CollectFail or 0, P.CollectInfo or "", P.AreaInfo or ""))
+        elseif curTab == "Titik" then
+            setText(dropBtn, dropPointOk() and ("Titik drop (%d,%d) hadap %s\nketuk: ganti"):format(P.DropPoint.x, P.DropPoint.y, faceText(P.DropPoint)) or "Set titik drop\n(posisi + arah hadap)")
+            setText(seedPtBtn, seedPointOk() and ("Titik drop SEED (%d,%d) hadap %s\nketuk: ganti"):format(P.SeedPoint.x, P.SeedPoint.y, faceText(P.SeedPoint)) or "Set titik drop SEED\n(posisi + arah hadap)")
+            setText(breakBtn, (type(P.BreakPoint) == "table") and ("Posisi break (%d,%d)\nketuk: ganti"):format(P.BreakPoint.x, P.BreakPoint.y) or "Set posisi break\n(posisi ini)")
+        elseif curTab == "Break" then
             local gridN = 0
             for _ in pairs(P.Grid) do gridN = gridN + 1 end
-            gridInfo.Text = ("Tile grid: %d\nBreak: %d\nPlace: %d"):format(gridN, P.Broken, P.Placed)
-            info.Text = ("%s\nMode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s | di-drop: %d | diambil: %d\nCollect gagal: %d %s\n%s\nUpdate: %s"):format(P.Status, P.Post or P.Phase, P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected, P.CollectFail or 0, P.CollectInfo or "", P.AreaInfo or "", P.UpdateStatus)
+            setText(gridInfo, ("Tile grid: %d\nBreak: %d\nPlace: %d"):format(gridN, P.Broken, P.Placed))
+        elseif curTab == "Lain" then
+            setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
+        end
+    end
+
+    showTab(pages[G.N4TH_PlantTab or ""] and G.N4TH_PlantTab or "Utama")
+    if G.N4TH_PlantMin then setMinimized(true) end
+    task.spawn(function()
+        while alive() and Gui and Gui.Parent do
+            pcall(refreshUI)
             task.wait(0.25)
         end
     end)
@@ -3957,11 +3972,11 @@ if not ok or not res then
     end
     if next(ItemDB) == nil then missing[#missing + 1] = "ItemDB" end
     P.Status = "Data belum lengkap: " .. table.concat(missing, ", ")
-    warn("[n4th-plant] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
+    warn("[T-0R] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
 else
     pcall(findTreeRefs)
     P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
-    print(("[n4th-plant] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
+    print(("[T-0R] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
         tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
         tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
     if P.Config.AutoStart then P.Start() end
