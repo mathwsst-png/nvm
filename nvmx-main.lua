@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.29"
+-- N4TH_VERSION = "1.5.30"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.30: tombol DUMP DIAGNOSA (tab Lain): cek fungsi executor, data game yang terbaca, ketergantungan pada fungsi internal game, setelan berisiko, penghitung cache, log error; error loop utama kini dicatat
 --   * v1.5.29: tab baru Wings: pilih wings dari katalog ItemDB (slot back) untuk dipakai di layar sendiri; DETEKSI tabel equip karakter lewat memori, LEPAS mengembalikan wings asli
 --   * v1.5.28: DUMP WINGS: isi panel MenuGui (WingsPanel, LegendaryWizard, Gacha, Store) + handler tombolnya (konstanta & upvalue = katalog wings / remote equip), ItemDB dicoba scan ulang bila kosong, daftar remote & Skin diringkas
 --   * v1.5.27: DUMP WINGS: hasil dump tampil di jendela layar (bisa dipilih & disalin manual, per halaman), tombol SALIN HALAMAN / SALIN SEMUA, lebih banyak cadangan clipboard, status menyebut fungsi clipboard yang ada
@@ -35,7 +36,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.29"
+local N4TH_VERSION = "1.5.30"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3280,7 +3281,14 @@ function P.Start(fresh)
     task.spawn(function()
         while live() do
             local ok, err = pcall(step)
-            if not ok then P.Status = "Error: " .. tostring(err):sub(1, 120) warn("[T-0R] " .. tostring(err)) task.wait(1) end
+            if not ok then
+                P.Status = "Error: " .. tostring(err):sub(1, 120)
+                warn("[T-0R] " .. tostring(err))
+                P.ErrLog = P.ErrLog or {}
+                P.ErrLog[#P.ErrLog + 1] = ("%s | fase=%s post=%s | %s"):format(os.date("%H:%M:%S"), tostring(P.Phase), tostring(P.Post), tostring(err):sub(1, 200))
+                if #P.ErrLog > 20 then table.remove(P.ErrLog, 1) end
+                task.wait(1)
+            end
         end
         releaseInput()
         Input.active = false
@@ -3682,6 +3690,155 @@ task.spawn(function()
         task.wait(0.1)
     end
 end)
+
+-- ---------- DIAGNOSA: kelemahan / titik rapuh script ----------
+function P.DumpDiag()
+    local out, risks = {}, {}
+    local function add(x) out[#out + 1] = x end
+    local function risk(x) risks[#risks + 1] = x end
+    local function yn(v) return v and "ADA" or "TIDAK ADA" end
+    local function cnt(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+    add("== T-0R DIAGNOSA v" .. N4TH_VERSION .. " ==")
+
+    -- 1. fungsi executor
+    add("[EXECUTOR] fungsi yang dipakai script:")
+    local ex = {
+        { "getgc", getgc_, "tanpa ini SEMUA data game gagal dicari" },
+        { "getconnections", getconnections, "respawn lewat tombol & pencari data pohon cadangan mati" },
+        { "getupvalues", (debug and debug.getupvalues) or getupvalues, "pencari pohon, drop, dan fungsi game mati" },
+        { "getconstants", (debug and debug.getconstants) or getconstants, "pengenal fungsi pukul / SetTile / respawn mati" },
+        { "isexecutorclosure", isexecutorclosure, "SetTile bisa salah mengambil fungsi script sendiri" },
+        { "setclipboard", setclipboard or toclipboard or set_clipboard, "salin dump manual saja" },
+        { "writefile", writefile, "dump tidak tersimpan ke file" },
+        { "gethui", gethui, "UI ditaruh di PlayerGui (bisa terdeteksi game)" },
+        { "loadstring", loadstring or load, "CEK UPDATE tidak jalan" },
+    }
+    for _, e in ipairs(ex) do
+        add(("  %-18s %s"):format(e[1], yn(type(e[2]) == "function")))
+        if type(e[2]) ~= "function" then risk("Executor tidak punya " .. e[1] .. ": " .. e[3]) end
+    end
+
+    -- 2. data game yang berhasil dibaca
+    add("[REFS] data game:")
+    local need = {
+        { "World", "semua fitur mati" }, { "Inv", "tidak bisa menghitung seed / blok" },
+        { "State", "posisi karakter tidak terbaca" }, { "Hud", "jangkauan pukul/bangun pakai nilai bawaan 2.5" },
+        { "Net", "place memakai remote SetTile cadangan" }, { "Menu", "karakter tidak bisa digerakkan (WorldMenu.isDown)" },
+        { "SetTile", "tanam / place memakai jalur cadangan (Net / remote)" }, { "Punch", "panen & fase break mati" },
+        { "Gems", "gems yang diambil tidak ditambahkan ke tampilan" },
+    }
+    for _, n in ipairs(need) do
+        add(("  %-8s %s"):format(n[1], yn(Refs[n[1]] ~= nil)))
+        if Refs[n[1]] == nil then risk("Refs." .. n[1] .. " tidak terbaca: " .. n[2]) end
+    end
+    add("  ItemDB   " .. cnt(ItemDB) .. " item")
+    if cnt(ItemDB) == 0 then risk("ItemDB kosong: semua deteksi seed / blok / wings gagal") end
+    local w = Refs.World
+    if w then add(("  World    %s (%sx%s)"):format(tostring(w.name), tostring(w.w), tostring(w.h))) end
+    if Refs.Trees then
+        local mode = Tree.treeShape(Refs.Trees)
+        add(("  Trees    ADA | mode=%s key=%s | %d entri | bentuk valid=%s"):format(tostring(Tree.mode), tostring(Tree.key), cnt(Refs.Trees), tostring(mode ~= nil)))
+        if not mode and cnt(Refs.Trees) > 0 then risk("Tabel pohon ada tapi bentuknya tidak cocok dengan seed di world: panen bisa melewatkan pohon") end
+    else
+        add("  Trees    TIDAK ADA")
+        risk("Data pohon tidak terbaca: harvest ditahan sampai ketemu (dicoba ulang tiap beberapa detik)")
+    end
+    local dl = false
+    pcall(function() dl = findDropList() end)
+    add(("  Drops    daftar=%s fungsi update=%s jumlah=%d"):format(yn(dl), yn(Drops.update ~= nil), Drops.list and #Drops.list or 0))
+    if not dl then risk("Daftar drop tidak terbaca: auto collect, ambil drop panen, dan isi ulang blok mati") end
+    local rb, rwhy = nil, nil
+    pcall(function() rb, rwhy = findRespawnButton() end)
+    add("  Respawn  " .. (rb and ("tombol ketemu: " .. rb:GetFullName()) or ("TIDAK ADA (" .. tostring(rwhy) .. ")")))
+    if not rb then risk("Tombol Respawn tidak ketemu (isi handler diacak / berubah): respawn memakai cadangan Humanoid yang mungkin tidak berlaku di game ini") end
+
+    -- 3. ketergantungan pada fungsi internal game (rapuh kalau game di-update)
+    add("[GAME] fungsi / field internal game yang dipakai script:")
+    local function dep(owner, ownerName, names)
+        if type(owner) ~= "table" then return end
+        local missing = {}
+        for _, n in ipairs(names) do
+            if rawget(owner, n) == nil then missing[#missing + 1] = n end
+        end
+        add(("  %-6s %s"):format(ownerName, #missing == 0 and "semua ada" or ("HILANG: " .. table.concat(missing, ", "))))
+        if #missing > 0 then risk(ownerName .. " kehilangan " .. table.concat(missing, ", ") .. " (game di-update?): fitur terkait bisa rusak") end
+    end
+    dep(Refs.World, "World", { "tileChanged", "dropList", "dropTaken", "takeDrop", "areas", "builderOk", "fg", "spawn" })
+    dep(Refs.Hud, "Hud", { "punchRange", "handPower", "onDrop" })
+    dep(Refs.Menu, "Menu", { "isDown", "KEYS" })
+
+    -- 4. titik & grid
+    add("[TITIK] titik yang ditandai:")
+    local wn = w and w.name
+    local function pt(name, p)
+        local okw = type(p) == "table" and p.world == wn
+        add(("  %-7s %s"):format(name, type(p) == "table" and (("(%s,%s) dunia=%s%s"):format(tostring(p.x), tostring(p.y), tostring(p.world), okw and "" or "  <- BEDA dunia, tidak dipakai")) or "belum diatur"))
+        if type(p) == "table" and not okw then risk("Titik " .. name .. " milik dunia lain: dilewati di dunia ini") end
+    end
+    pt("drop", P.DropPoint) pt("seed", P.SeedPoint) pt("break", P.BreakPoint)
+    add("  grid tile: " .. cnt(P.Grid))
+    if P.Config.BreakPhase and (type(P.BreakPoint) ~= "table" or cnt(P.Grid) == 0) then
+        risk("Fase break ON tapi posisi break / grid belum diatur: fase break dilewati")
+    end
+    if P.Config.BreakPhase and not P.DropPoint then risk("Fase break ON tapi titik drop belum ditandai: blok penuh tidak di-drop, stok break tidak ada") end
+
+    -- 5. setelan berisiko
+    add("[KONFIG] cek setelan:")
+    local c = P.Config
+    if c.GroundFilter and not (c.PlantDirt or c.PlantWood) then risk("Hanya tanah ON tapi Dirt & Wood OFF: tidak ada tempat tanam") end
+    if (c.DropAt or 0) > 200 then risk("DropAt > 200: tidak akan pernah tercapai (inventori maksimal 200)") end
+    if (c.PlantMs or 250) < 140 then risk("PlantMs < 140: dikunci ke 140 oleh script") end
+    if (c.HarvestMs or 350) < 180 then risk("HarvestMs < 180: dikunci ke 180") end
+    if (c.BreakMs or 210) < 200 then risk("BreakMs < 200: pukulan terlalu cepat diabaikan server") end
+    add(("  SeedId=%s PlantMs=%s HarvestMs=%s PlaceMs=%s BreakMs=%s DropAt=%s CollectRadius=%s"):format(tostring(c.SeedId), tostring(c.PlantMs),
+        tostring(c.HarvestMs), tostring(c.PlaceMs), tostring(c.BreakMs), tostring(c.DropAt), tostring(c.CollectRadius)))
+
+    -- 6. kondisi berjalan
+    add("[RUN] kondisi saat ini:")
+    add(("  Running=%s Phase=%s Post=%s Status=%s"):format(tostring(P.Running), tostring(P.Phase), tostring(P.Post), tostring(P.Status)))
+    add(("  Tanam=%d Panen=%d Respawn=%d Diambil=%d CollectGagal=%d"):format(P.Planted, P.Harvested, P.Respawns, P.Collected, P.CollectFail or 0))
+    add(("  cache: BadEdge=%d Skip=%d HSkip=%d CSkip=%d DropFail=%d BreakSkip=%d"):format(cnt(BadEdge), cnt(Skip), cnt(HSkip), cnt(CSkip), cnt(DropFail), cnt(BreakSkip)))
+    if cnt(BadEdge) > 300 then risk("BadEdge sangat besar: banyak langkah gerak gagal, pathfinding mungkin buntu (coba MULAI DARI AWAL)") end
+    if P.CollectInfo then add("  collect terakhir gagal: " .. tostring(P.CollectInfo)) end
+    if (P.CollectFail or 0) > 50 then risk("Collect gagal berkali-kali: server menolak remote ambil drop, collector hanya mengandalkan sentuhan badan") end
+
+    -- 7. log error
+    add("[ERROR] error loop utama (terbaru di bawah):")
+    if P.ErrLog and #P.ErrLog > 0 then
+        for _, e in ipairs(P.ErrLog) do add("  " .. e) end
+        risk(#P.ErrLog .. " error tercatat di loop utama (lihat [ERROR])")
+    else
+        add("  (tidak ada)")
+    end
+
+    -- 8. titik rapuh bawaan desain script
+    add("[DESAIN] titik rapuh bawaan (tidak berubah oleh setelan):")
+    for _, x in ipairs({
+        "Semua data dicari lewat getgc + bentuk tabel (heuristik); update game yang mengubah bentuknya membuat Refs.* gagal terbaca.",
+        "Pengenal fungsi pukul / SetTile / respawn memakai teks konstanta fungsi; kalau diacak, fitur terkait mati tanpa error jelas.",
+        "Pencari data pohon bergantung pada upvalue World.tileChanged; ada 3 cadangan, tapi world tanpa pohon sulit divalidasi.",
+        "Tombol dan gerak lewat WorldMenu.isDown; bila game memakai input lain, karakter tidak bergerak.",
+        "Titik drop / seed / break disimpan per nama dunia; pindah dunia membuatnya tidak dipakai.",
+        "UI ditaruh di PlayerGui bila executor tanpa gethui, sehingga bisa terlihat oleh script game.",
+        "Pukulan / tanam / ambil drop memakai ritme tetap; server dengan batas rate bisa menolak sebagian aksi.",
+        "Scan getgc berat dan berulang di tiap DUMP / DETEKSI; di perangkat lemah bisa membuat game tersendat.",
+    }) do add("  - " .. x) end
+
+    -- ringkasan
+    add("[RINGKASAN] " .. #risks .. " temuan:")
+    if #risks == 0 then add("  (tidak ada masalah terdeteksi)") end
+    for i, r in ipairs(risks) do add(("  %d. %s"):format(i, r)) end
+
+    local text = table.concat(out, "\n")
+    for _, line in ipairs(out) do print(line) end
+    P.DumpText = text
+    local copied, have = P.CopyText(text)
+    P.ClipHave = #have > 0 and table.concat(have, ", ") or "tidak ada"
+    local saved = nil
+    if type(writefile) == "function" and pcall(writefile, "T0R_diagnosa.txt", text) then saved = "T0R_diagnosa.txt" end
+    P.DumpFile = saved
+    return #out, copied, saved, #risks
+end
 
 function P.DumpItems()
     local WING_PATS = { "wing", "sayap" }
@@ -4524,14 +4681,31 @@ local function buildUI()
             b:SetAttribute("Busy", false)
         end)
     end)
-    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 74), Size = UDim2.fromOffset(IW, 52) }, pO)
+    button(pO, "DUMP DIAGNOSA", 0, 72, IW, 30, C.card2, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MEMERIKSA..."
+        task.spawn(function()
+            local ok, lines, copied, saved, nrisk = pcall(P.DumpDiag)
+            if ok then
+                P.UpdateStatus = ("Diagnosa: %d temuan | %s"):format(nrisk or 0, copied and ("clipboard via " .. copied) or "clipboard gagal, salin manual dari jendela")
+                if P.OpenViewer and P.DumpText then pcall(P.OpenViewer, P.DumpText) end
+            else
+                P.UpdateStatus = "Diagnosa gagal: " .. tostring(lines)
+                warn("[T-0R] diagnosa: " .. tostring(lines))
+            end
+            b.Text = "DUMP DIAGNOSA"
+            b:SetAttribute("Busy", false)
+        end)
+    end)
+    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 108), Size = UDim2.fromOffset(IW, 52) }, pO)
     round(updCard, 8)
     local updLbl = new("TextLabel", {
         BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 44), Text = "-",
         TextSize = 11, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, updCard)
-    note(pO, "T-0R Auto Plant v" .. N4TH_VERSION .. "\nWatermark & title hanya tampil di layarmu, pemain lain tetap melihat nama asli.", 136, 50)
+    note(pO, "T-0R Auto Plant v" .. N4TH_VERSION .. "\nWatermark & title hanya tampil di layarmu, pemain lain tetap melihat nama asli.", 168, 50)
 
     ---------------------------------------------------------------
     -- JENDELA HASIL DUMP: teks bisa dipilih & disalin manual, per halaman; tombol salin ulang
