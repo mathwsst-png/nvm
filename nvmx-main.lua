@@ -3564,14 +3564,14 @@ function P.Cleanup()
 end
 
 ---------------------------------------------------------------------
--- DUMP TAG & TITLE: isi tag nama + pencarian title (Dr., Legendary, dst) di GUI, ReplicatedStorage, memori
+-- DUMP TOOLS & WINGS: cari item tools / wings di ItemDB, inventori, state karakter, GUI, ReplicatedStorage, memori
 ---------------------------------------------------------------------
-local TITLE_PATS = { "title", "gelar", "legend", "rank", "badge", "prefix", "^dr%.?$", "^dr%. " }
-local function titleMatch(str)
+local ITEM_PATS = { "wing", "sayap", "tool", "pickaxe", "wrench", "hammer", "fist", "glider", "jetpack", "angel", "fairy" }
+local function itemMatch(str)
     if type(str) ~= "string" or str == "" then return false end
     str = str:lower()
-    for _, p in ipairs(TITLE_PATS) do
-        if str:find(p) then return true end
+    for _, p in ipairs(ITEM_PATS) do
+        if str:find(p, 1, true) then return true end
     end
     return false
 end
@@ -3584,159 +3584,177 @@ local function describeObj(o)
     return t
 end
 
-function P.DumpTags()
+-- satu entri ItemDB jadi teks: semua field sederhana (angka/teks/boolean), tabel diringkas
+local function itemFields(it, cap)
+    local parts, n = {}, 0
+    local keys = {}
+    for k in pairs(it) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    for _, k in ipairs(keys) do
+        n = n + 1
+        if n > (cap or 24) then parts[#parts + 1] = "..." break end
+        local v = it[k]
+        local tv = type(v)
+        if tv == "table" then
+            local c = 0
+            for _ in pairs(v) do c = c + 1 end
+            parts[#parts + 1] = tostring(k) .. "={" .. c .. " isi}"
+        elseif tv == "string" or tv == "number" or tv == "boolean" then
+            parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+        else
+            parts[#parts + 1] = tostring(k) .. "<" .. tv .. ">"
+        end
+    end
+    return table.concat(parts, ", ")
+end
+
+function P.DumpItems()
     local out = {}
     local function add(s) out[#out + 1] = s end
-    add("== N4TH TAG DUMP v" .. N4TH_VERSION .. " ==")
+    add("== T-0R ITEM DUMP (tools / wings) v" .. N4TH_VERSION .. " ==")
 
-    -- 1. isi tag nama di atas karakter
-    local tag = (NameFx.tag and NameFx.tag.holder) or select(1, nameHolders())
-    if tag then
-        add("[TAG] holder: " .. tag:GetFullName())
-        for _, c in ipairs(tag:GetChildren()) do
-            add("  isi: " .. describeObj(c) .. " (" .. #c:GetChildren() .. " anak)")
-        end
-        local par = tag.Parent
-        if par then
-            add("[TAG] sibling di " .. par:GetFullName() .. ":")
-            for _, c in ipairs(par:GetChildren()) do
-                if c.Name ~= "Tiles" then add("  " .. describeObj(c) .. " (" .. #c:GetChildren() .. " anak)") end
-            end
-        end
-    else
-        add("[TAG] holder tidak ketemu")
+    -- 1. ringkasan jenis item di ItemDB (supaya kelihatan kind apa saja yang ada, termasuk tool)
+    local ids = {}
+    for id, it in pairs(ItemDB) do
+        if type(id) == "number" and type(it) == "table" then ids[#ids + 1] = id end
     end
-
-    -- 1b. struktur GameGui + semua kandidat tag nama (BitmapText)
-    add("[GG] struktur GameGui (kedalaman maks 4, container >300 anak dilewati):")
-    do
-        local gg = PlayerGui:FindFirstChild("GameGui")
-        if not gg then
-            add("  (GameGui tidak ada)")
-        else
-            local lines = 0
-            local function tree(o, depth)
-                if depth > 4 or lines >= 120 then return end
-                for _, c in ipairs(o:GetChildren()) do
-                    if lines >= 120 then return end
-                    lines = lines + 1
-                    local n = #c:GetChildren()
-                    add(("  "):rep(depth + 1) .. describeObj(c) .. " (" .. n .. " anak)")
-                    if n <= 300 and c.Name ~= "Tiles" and c.Name ~= "BitmapText" then tree(c, depth + 1) end
-                end
-            end
-            tree(gg, 0)
-            local list, n = rankTags(collectTags(gg))
-            add("[TAGS] GameName=" .. tostring(LocalPlayer:GetAttribute("GameName")) .. " (panjang " .. n .. "), kandidat BitmapText: " .. #list)
-            for i, e in ipairs(list) do
-                if i > 12 then break end
-                add(("  #%d %s | huruf=%d pos=%s size=%s jarak=%.0f skor=%.0f"):format(
-                    i, e.holder:GetFullName(), e.letters, tostring(e.holder.AbsolutePosition),
-                    tostring(e.holder.AbsoluteSize), e.dist, e.score))
-                if i == 1 then
-                    for _, c in ipairs(e.holder:GetChildren()) do add("     isi holder: " .. describeObj(c)) end
-                end
-            end
-        end
+    table.sort(ids)
+    local kinds = {}
+    for _, id in ipairs(ids) do
+        local k = tostring(rawget(ItemDB[id], "kind"))
+        kinds[k] = (kinds[k] or 0) + 1
     end
+    local klist = {}
+    for k, c in pairs(kinds) do klist[#klist + 1] = k .. "=" .. c end
+    table.sort(klist)
+    add("[DB] total item " .. #ids .. " | kind: " .. table.concat(klist, ", "))
 
-    -- 2. cari elemen berbau title di seluruh GUI (lewati Tiles & GUI script ini)
-    add("[GUI] pencarian elemen title/Dr./Legendary:")
+    -- 2. item di ItemDB yang namanya / field-nya berbau wings atau tools
+    add("[DB] item cocok wings/tools (nama, kind, atau field):")
     local found, cap = 0, 60
-    local function walk(o, depth)
-        if depth > 12 or found >= cap then return end
-        for _, c in ipairs(o:GetChildren()) do
-            if c.Name ~= "Tiles" and c ~= Gui then
-                local hit = titleMatch(c.Name)
-                if not hit and (c:IsA("TextLabel") or c:IsA("TextButton")) then hit = titleMatch(c.Text) end
-                if hit and found < cap then
-                    found = found + 1
-                    add("  " .. c:GetFullName() .. " | " .. describeObj(c))
-                end
-                walk(c, depth + 1)
+    for _, id in ipairs(ids) do
+        local it = ItemDB[id]
+        local hit = itemMatch(rawget(it, "name")) or itemMatch(rawget(it, "kind")) or itemMatch(rawget(it, "type"))
+        if not hit then
+            for k, v in pairs(it) do
+                if itemMatch(tostring(k)) or (type(v) == "string" and itemMatch(v)) then hit = true break end
             end
         end
+        if hit then
+            found = found + 1
+            if found > cap then add("  ... (dipotong, terlalu banyak)") break end
+            add(("  [%d] %s | %s"):format(id, tostring(rawget(it, "name")), itemFields(it)))
+        end
     end
-    walk(PlayerGui, 0)
     if found == 0 then add("  (tidak ada)") end
 
-    -- 3. cari modul/folder title di ReplicatedStorage
-    add("[RS] pencarian di ReplicatedStorage:")
-    local rsFound, n = 0, 0
-    for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
-        n = n + 1
-        if n % 500 == 0 then task.wait() end
-        if titleMatch(o.Name) and rsFound < 40 then
-            rsFound = rsFound + 1
-            add("  " .. o:GetFullName() .. " | " .. o.ClassName)
-        end
-    end
-    if rsFound == 0 then add("  (tidak ada)") end
-
-    -- 3b. isi Configuration title/badge + GUI title
-    local function dumpConfig(o, label, cap)
-        if not o then add("[CFG] " .. label .. ": tidak ada") return end
-        add("[CFG] " .. label .. " (" .. o:GetFullName() .. "): " .. #o:GetChildren() .. " anak")
+    -- 3. isi inventori sekarang (id, nama, jumlah, kind) supaya wings/tools yang dipegang kelihatan
+    add("[INV] isi slot inventori:")
+    if Refs.Inv and type(rawget(Refs.Inv, "slots")) == "table" then
         local n = 0
-        for _, c in ipairs(o:GetChildren()) do
+        for i, slot in pairs(rawget(Refs.Inv, "slots")) do
             n = n + 1
-            if n > cap then add("  ...") break end
-            local v = ""
-            pcall(function() v = " = " .. tostring(c.Value) end)
-            add("  " .. c.ClassName .. " '" .. c.Name .. "'" .. v)
-        end
-        local attrs = o:GetAttributes()
-        local an = 0
-        for k, v in pairs(attrs) do
-            an = an + 1
-            if an > cap then add("  ...") break end
-            add("  attr " .. tostring(k) .. " = " .. tostring(v))
-        end
-    end
-    dumpConfig(PlayerGui:FindFirstChild("TitleState"), "TitleState", 60)
-    dumpConfig(ReplicatedStorage:FindFirstChild("TitleList"), "TitleList", 80)
-    dumpConfig(ReplicatedStorage:FindFirstChild("BadgeList"), "BadgeList", 40)
-    do
-        local st = PlayerGui:FindFirstChild("SecretTitle")
-        add("[CFG] SecretTitle: " .. (st and (st.ClassName .. ", " .. #st:GetDescendants() .. " turunan") or "tidak ada"))
-        if st then
-            local n = 0
-            for _, c in ipairs(st:GetDescendants()) do
-                n = n + 1
-                if n > 25 then add("  ...") break end
-                add("  " .. c:GetFullName():gsub("^.-SecretTitle", "SecretTitle") .. " | " .. describeObj(c))
+            if n > 60 then add("  ...") break end
+            local it = type(slot) == "table" and ItemDB[slot.id]
+            local extra = ""
+            if type(slot) == "table" then
+                for k, v in pairs(slot) do
+                    if k ~= "id" and k ~= "n" and (type(v) == "string" or type(v) == "number" or type(v) == "boolean") then
+                        extra = extra .. " " .. tostring(k) .. "=" .. tostring(v)
+                    end
+                end
             end
+            add(("  slot %s: id=%s %s x%s kind=%s%s"):format(tostring(i), tostring(slot.id),
+                it and tostring(it.name) or "?", tostring(slot.n), it and tostring(it.kind) or "?", extra))
         end
+        add("[INV] field Inv: " .. itemFields(Refs.Inv, 30))
+        local mt = getmetatable(Refs.Inv)
+        if mt and type(mt.__index) == "table" then
+            local fn = {}
+            for k, v in pairs(mt.__index) do fn[#fn + 1] = tostring(k) .. "<" .. type(v) .. ">" end
+            table.sort(fn)
+            add("[INV] method Inv: " .. table.concat(fn, ", "))
+        end
+    else
+        add("  (inventori tidak terbaca)")
     end
+
+    -- 4. state karakter (field equip / wings / tool bila ada)
+    add("[STATE] field state karakter:")
     do
-        local an = 0
+        local s = playerState()
+        if s then add("  " .. itemFields(s, 40)) else add("  (state tidak terbaca)") end
+    end
+
+    -- 5. atribut pemain yang berbau wings / tool / equip
+    add("[ATTR] atribut LocalPlayer:")
+    do
+        local an, shown = 0, 0
         for k, v in pairs(LocalPlayer:GetAttributes()) do
             an = an + 1
-            if an > 40 then break end
-            add("[ATTR] LocalPlayer." .. tostring(k) .. " = " .. tostring(v))
+            if itemMatch(tostring(k)) or (type(v) == "string" and itemMatch(v)) or tostring(k):lower():find("equip", 1, true)
+                or tostring(k):lower():find("cloth", 1, true) or tostring(k):lower():find("hold", 1, true) then
+                shown = shown + 1
+                add("  " .. tostring(k) .. " = " .. tostring(v))
+            end
         end
+        add("  (" .. an .. " atribut total, " .. shown .. " cocok)")
     end
 
-    -- 4. cari tabel data di memori yang berisi teks Legendary / Dr.
-    add("[GC] tabel yang memuat teks title:")
+    -- 6. elemen GUI berbau wings / tools (lewati Tiles & GUI script ini)
+    add("[GUI] pencarian elemen wings/tools:")
+    do
+        local gfound, gcap = 0, 50
+        local function walk(o, depth)
+            if depth > 12 or gfound >= gcap then return end
+            for _, c in ipairs(o:GetChildren()) do
+                if c.Name ~= "Tiles" and c ~= Gui then
+                    local hit = itemMatch(c.Name)
+                    if not hit and (c:IsA("TextLabel") or c:IsA("TextButton")) then hit = itemMatch(c.Text) end
+                    if hit and gfound < gcap then
+                        gfound = gfound + 1
+                        add("  " .. c:GetFullName() .. " | " .. describeObj(c))
+                    end
+                    walk(c, depth + 1)
+                end
+            end
+        end
+        walk(PlayerGui, 0)
+        if gfound == 0 then add("  (tidak ada)") end
+    end
+
+    -- 7. modul / folder di ReplicatedStorage
+    add("[RS] pencarian di ReplicatedStorage:")
+    do
+        local rsFound, n = 0, 0
+        for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
+            n = n + 1
+            if n % 500 == 0 then task.wait() end
+            if itemMatch(o.Name) and rsFound < 40 then
+                rsFound = rsFound + 1
+                add("  " .. o:GetFullName() .. " | " .. o.ClassName)
+            end
+        end
+        if rsFound == 0 then add("  (tidak ada)") end
+    end
+
+    -- 8. tabel di memori yang memuat teks wings (mis. daftar cosmetic / equip)
+    add("[GC] tabel yang memuat teks wings:")
     local gcFound = 0
     if getgc_ then
         local okGc, gc = pcall(getgc_, true)
         if okGc and type(gc) == "table" then
             for i, v in ipairs(gc) do
                 if i % 2000 == 0 then task.wait() end
-                if gcFound >= 15 then break end
-                if type(v) == "table" then
+                if gcFound >= 12 then break end
+                if type(v) == "table" and v ~= ItemDB then
                     local ok = pcall(function()
                         local hits, seen = {}, 0
                         for k, val in pairs(v) do
                             seen = seen + 1
                             if seen > 80 then break end
-                            if type(val) == "string" then
-                                local l = val:lower()
-                                if l == "legendary" or l == "dr." or l == "dr" then
-                                    hits[#hits + 1] = tostring(k) .. "=" .. val
-                                end
+                            if type(val) == "string" and val:lower():find("wing", 1, true) then
+                                hits[#hits + 1] = tostring(k) .. "=" .. val
                             end
                         end
                         if #hits > 0 then
@@ -3746,7 +3764,7 @@ function P.DumpTags()
                             for k, val in pairs(v) do
                                 if type(val) == "string" or type(val) == "number" then
                                     cn = cn + 1
-                                    if cn > 60 then break end
+                                    if cn > 40 then break end
                                     ctx[#ctx + 1] = tostring(k) .. "=" .. tostring(val)
                                 end
                             end
@@ -4067,19 +4085,19 @@ local function buildUI()
             if not okUpdate then warn("[T-0R] " .. tostring(message)) end
         end)
     end)
-    button(pO, "DUMP TAG & TITLE", 0, 36, IW, 30, C.card2, function(b)
+    button(pO, "DUMP TOOLS & WINGS", 0, 36, IW, 30, C.card2, function(b)
         if b:GetAttribute("Busy") then return end
         b:SetAttribute("Busy", true)
         b.Text = "MENCARI..."
         task.spawn(function()
-            local ok, lines, copied = pcall(P.DumpTags)
+            local ok, lines, copied = pcall(P.DumpItems)
             if ok then
                 P.UpdateStatus = ("Dump %d baris%s"):format(lines, copied and " (disalin ke clipboard)" or " (lihat console)")
             else
                 P.UpdateStatus = "Dump gagal: " .. tostring(lines)
                 warn("[T-0R] dump: " .. tostring(lines))
             end
-            b.Text = "DUMP TAG & TITLE"
+            b.Text = "DUMP TOOLS & WINGS"
             b:SetAttribute("Busy", false)
         end)
     end)
