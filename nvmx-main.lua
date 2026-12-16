@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.31"
+-- N4TH_VERSION = "1.5.32"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -34,10 +34,11 @@
 --   * v1.5.16: watermark nama @T-0R (panel kiri atas + tag di atas karakter)
 --   * v1.5.14: titik drop SEED: seed hasil break 200 -> drop di titik seed, lanjut break; selesai break seed diambil lagi untuk tanam
 --   * v1.5.31: fase break dipercepat (place 60ms, pukul 110ms, jeda pecah 30ms); semua fitur dump (wings, diagnosa, ekonomi) + jendela hasil + log error dihapus
+--   * v1.5.32: state (tahap terakhir, titik, grid, setelan) disimpan ke T0R_state.json; setelah disconnect + script dijalankan ulang -> lanjut otomatis dari tahap terakhir
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.31"
+local N4TH_VERSION = "1.5.32"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -68,6 +69,7 @@ local P = {
         HarvestMs = 350,         -- jeda tiap tanam (minimal 140)
         RespawnRetrySec = 60,  -- seed masih kosong setelah respawn: ulangi respawn tiap sekian detik
         AutoStart = false,
+        AutoResume = true,     -- script dijalankan ulang setelah disconnect: lanjut otomatis dari tahap terakhir
         GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
         PlantDirt = true,      -- Dirt (termasuk Grass)
         PlantWood = true,      -- Wooden Platform
@@ -3303,6 +3305,79 @@ end
 function P.Stop() P.Running = false end
 
 ---------------------------------------------------------------------
+-- SIMPAN / PULIHKAN STATE (tahan disconnect): file T0R_state.json
+-- Disimpan tiap 1.5 dtk saat ada perubahan. Setelah rejoin + script dijalankan ulang (autoexec),
+-- titik, grid, setelan, dan tahap terakhir dipulihkan; kalau saat itu sedang berjalan -> lanjut otomatis.
+---------------------------------------------------------------------
+local HttpService = game:GetService("HttpService")
+local STATE_FILE = "T0R_state.json"
+
+local function stateSnapshot()
+    local cfg = {}
+    for k, v in pairs(P.Config) do
+        local tv = type(v)
+        if tv == "number" or tv == "boolean" or tv == "string" then cfg[k] = v end
+    end
+    local got = {}
+    for sid in pairs(P.Got) do got[#got + 1] = sid end
+    return {
+        v = 1, running = P.Running and true or false, phase = P.Phase, post = P.Post,
+        collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
+        world = Refs.World and Refs.World.name or nil,
+        cfg = cfg, got = got, grid = P.Grid, drop = P.DropPoint, seed = P.SeedPoint, brk = P.BreakPoint, title = P.Title,
+        stats = { P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed },
+    }
+end
+
+local lastSaved
+function P.SaveState()
+    if P.NoSave or not P.StateLoaded or type(writefile) ~= "function" then return end
+    local ok, enc = pcall(function() return HttpService:JSONEncode(stateSnapshot()) end)
+    if ok and enc ~= lastSaved and pcall(writefile, STATE_FILE, enc) then lastSaved = enc end
+end
+
+function P.LoadState()
+    if type(readfile) ~= "function" then return false end
+    if type(isfile) == "function" then
+        local okI, has = pcall(isfile, STATE_FILE)
+        if not (okI and has) then return false end
+    end
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(STATE_FILE)) end)
+    if not ok or type(data) ~= "table" then return false end
+    for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
+        if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
+    end
+    local function pt(x) return type(x) == "table" and type(x.x) == "number" and type(x.y) == "number" and x or nil end
+    P.DropPoint = P.DropPoint or pt(data.drop)
+    P.SeedPoint = P.SeedPoint or pt(data.seed)
+    P.BreakPoint = P.BreakPoint or pt(data.brk)
+    G.N4TH_PlantDrop, G.N4TH_PlantSeed, G.N4TH_PlantBreak = P.DropPoint, P.SeedPoint, P.BreakPoint
+    if type(data.grid) == "table" and next(P.Grid) == nil then
+        for k, v in pairs(data.grid) do P.Grid[k] = v end
+    end
+    for _, sid in ipairs(type(data.got) == "table" and data.got or {}) do P.Got[sid] = true end
+    if type(data.title) == "string" and not P.Title then P.SetTitle(data.title) end
+    local st = type(data.stats) == "table" and data.stats or {}
+    P.Planted, P.Harvested, P.Respawns, P.Dropped = st[1] or 0, st[2] or 0, st[3] or 0, st[4] or 0
+    P.Collected, P.Broken, P.Placed = st[5] or 0, st[6] or 0, st[7] or 0
+    P.HarvestMark = tonumber(data.harvestMark) or P.Harvested
+    if data.hasState and (data.phase == "PLANT" or data.phase == "HARVEST") then
+        P.Phase = data.phase
+        P.Post = (data.post == "DROP" or data.post == "BREAK") and data.post or nil
+        P.CollectDone = data.collectDone and true or false
+        P.HasState = true
+    end
+    return data.running == true
+end
+
+task.spawn(function()
+    while alive() do
+        task.wait(1.5)
+        pcall(P.SaveState)
+    end
+end)
+
+---------------------------------------------------------------------
 -- GITHUB AUTO UPDATE
 ---------------------------------------------------------------------
 local function fetchLatestScript()
@@ -3327,6 +3402,7 @@ local function fetchLatestScript()
         return false, "Compile gagal: " .. tostring(compileErr)
     end
     P.UpdateStatus = "Memasang versi " .. remoteVersion .. "..."
+    P.NoSave = true
     P.Stop()
     task.wait(0.15)
     local ran, runErr = pcall(chunk)
@@ -4051,6 +4127,20 @@ local function buildUI()
             if not okUpdate then warn("[T-0R] " .. tostring(message)) end
         end)
     end)
+    do
+        local rb
+        local function paintResume()
+            local on = P.Config.AutoResume ~= false
+            rb.Text = "Lanjut otomatis setelah rejoin: " .. (on and "ON" or "OFF")
+            rb.BackgroundColor3 = on and C.accent or C.off
+        end
+        rb = button(pO, "", 0, 88, IW, 28, C.accent, function()
+            P.Config.AutoResume = not (P.Config.AutoResume ~= false)
+            paintResume()
+        end)
+        rb.TextSize = 11
+        paintResume()
+    end
     local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(IW, 42) }, pO)
     round(updCard, 8)
     local updLbl = new("TextLabel", {
@@ -4138,5 +4228,14 @@ else
     print(("[T-0R] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
         tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
         tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
-    if P.Config.AutoStart then P.Start() end
+    local wasRunning = false
+    local okL, r = pcall(P.LoadState)
+    if okL then wasRunning = r end
+    P.StateLoaded = true
+    if P.Config.AutoStart then
+        P.Start()
+    elseif wasRunning and P.Config.AutoResume ~= false and P.HasState then
+        P.Status = "Lanjut otomatis dari tahap terakhir sebelum disconnect..."
+        task.delay(2, function() if alive() and not P.Running then P.Start() end end)
+    end
 end
