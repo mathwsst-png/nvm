@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.7"
+-- N4TH_VERSION = "1.5.8"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -16,7 +16,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.7"
+local N4TH_VERSION = "1.5.8"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -2294,7 +2294,7 @@ local function forceTakeTiles(tiles, maxSec, quick)
         end
         if #pending == 0 then return end
         rounds = rounds + 1
-        if rounds > 3 then
+        if rounds > 2 then
             collectLoop({
                 filter = function(d) return not inDropZone(d) and inGridArea(d, tiles) end,
                 maxSec = 6, emptyRounds = 1, label = "Ambil drop grid",
@@ -2334,6 +2334,43 @@ local function takeAfterBreak(tiles)
     forceTakeTiles(tiles, 1.0)
     task.wait(0.2)
     forceTakeTiles(tiles, 0.6)
+    -- port Drops.touchAll / visitDrop referensi: aturan game memungut lewat SENTUHAN badan (< 0.6 tile mendatar,
+    -- setinggi badan). Kalau remote ditolak server, drop yang tersisa didatangi; yang di atas kepala dikenai lompat kecil.
+    if not live() then return end
+    local left = {}
+    for _, d in ipairs(Drops.list or {}) do
+        if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+            and not inDropZone(d) and inGridArea(d, tiles) and (d.armed ~= false or d.id == 112) then
+            left[#left + 1] = d
+        end
+    end
+    if #left == 0 then return end
+    P.Status = ("Remote ditolak (%d drop): ambil dengan sentuhan badan"):format(#left)
+    collectLoop({
+        filter = function(d) return not inDropZone(d) and inGridArea(d, tiles) end,
+        maxSec = 8, emptyRounds = 1, label = "Sentuh drop grid",
+    })
+    -- drop di atas kepala: lompat sekali supaya kena badan
+    local cur = playerState()
+    if live() and cur and cur.grounded then
+        for _, d in ipairs(Drops.list or {}) do
+            if type(d) == "table" and type(d.x) == "number" and (d.n or 0) > 0 and not inDropZone(d)
+                and abs(d.x - cur.x) <= 0.9 and d.y < cur.y - 0.9 and d.y > cur.y - 2.6 then
+                Input.active = true
+                Input.jump = true
+                task.wait(0.25)
+                Input.jump = false
+                local t1 = os.clock()
+                repeat
+                    task.wait(0.05)
+                    local c = playerState()
+                until not c or c.grounded or os.clock() - t1 > 1.5
+                releaseInput()
+                Input.active = false
+                break
+            end
+        end
+    end
 end
 
 -- block yang dipakai fase break = blok hasil panen: yang masih ada di inventori, atau stok di titik drop
