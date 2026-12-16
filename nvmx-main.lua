@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.20"
+-- N4TH_VERSION = "1.5.21"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.21: pemilih title tampilan (Legendary, Dr., dst + ketik sendiri), hanya di layar sendiri
 --   * v1.5.20: tag nama dicari di seluruh GameGui (tanpa Camera): cocokkan jumlah huruf GameName + terdekat ke tengah layar
 --   * v1.5.19: dump diperluas: struktur Camera, kandidat tag, isi TitleList/BadgeList/TitleState, konteks tabel GC
 --   * v1.5.18: tombol DUMP TAG & TITLE (isi tag nama + pencarian title Dr./Legendary di GUI, ReplicatedStorage, memori)
@@ -26,7 +27,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.20"
+local N4TH_VERSION = "1.5.21"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3136,7 +3137,22 @@ end
 -- warna gradient mengalir + denyut halus. Pemain lain tetap melihat nama asli.
 local TextService = game:GetService("TextService")
 local RunService = game:GetService("RunService")
-local Misc = { CustomName = true, NameText = "@T-0R" }
+local NAME_BASE = "@T-0R"
+local Misc = { CustomName = true, NameText = NAME_BASE }
+
+-- Title tampilan (hanya di layar sendiri): jadi awalan nama, mis. "Legendary @T-0R"
+local TITLE_OPTIONS = { "Legendary", "Dr.", "Bluename", "God of Mountain", "Patron", "Ashborn", "Sinful",
+    "Supporter", "Grow4Good", "Frostborn", "Content Creator", "Ijoner", "Immortal", "Benefactor",
+    "Sponsor", "Super Sponsor" }
+function P.SetTitle(t)
+    if type(t) ~= "string" then t = "" end
+    t = t:gsub("^%s+", ""):gsub("%s+$", "")
+    t = t:sub(1, 24)
+    P.Title = t ~= "" and t or nil
+    G.N4TH_PlantTitle = P.Title -- tahan sampai script dijalankan ulang
+    Misc.NameText = P.Title and (P.Title .. " " .. NAME_BASE) or NAME_BASE
+end
+P.SetTitle(G.N4TH_PlantTitle)
 local NameFx = { t0 = os.clock() }
 
 local NAME_COLORS = ColorSequence.new({
@@ -3235,6 +3251,10 @@ local function makeLabel(holder, size, isTag)
         lb.AnchorPoint = Vector2.new(0, 0.5)
         lb.Position = UDim2.new(0, 3, 0.5, 0)
         lb.TextXAlignment = Enum.TextXAlignment.Left
+        lb.TextScaled = true
+        local cap = Instance.new("UITextSizeConstraint")
+        cap.MaxTextSize = size
+        cap.Parent = lb
     end
     local st = Instance.new("UIStroke")
     st.Thickness = 2
@@ -3772,10 +3792,10 @@ local function buildUI()
         end)
     end)
     local dumpBtn = Instance.new("TextButton")
-    dumpBtn.Size, dumpBtn.Position = UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 377)
+    dumpBtn.Size, dumpBtn.Position = UDim2.new(0.5, -12, 0, 25), UDim2.fromOffset(8, 377)
     dumpBtn.BackgroundColor3, dumpBtn.BorderSizePixel = Color3.fromRGB(90, 70, 130), 0
-    dumpBtn.Font, dumpBtn.TextSize, dumpBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.new(1, 1, 1)
-    dumpBtn.Text, dumpBtn.Parent = "DUMP TAG & TITLE (console + salin)", f
+    dumpBtn.Font, dumpBtn.TextSize, dumpBtn.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
+    dumpBtn.Text, dumpBtn.Parent = "DUMP TAG", f
     Instance.new("UICorner", dumpBtn).CornerRadius = UDim.new(0, 6)
     dumpBtn.MouseButton1Click:Connect(function()
         if dumpBtn:GetAttribute("Busy") then return end
@@ -3789,10 +3809,79 @@ local function buildUI()
                 P.UpdateStatus = "Dump gagal: " .. tostring(lines)
                 warn("[n4th-plant] dump: " .. tostring(lines))
             end
-            dumpBtn.Text = "DUMP TAG & TITLE (console + salin)"
+            dumpBtn.Text = "DUMP TAG"
             dumpBtn:SetAttribute("Busy", false)
         end)
     end)
+    -- Pemilih title (tampilan di layar sendiri)
+    local titleBtn = Instance.new("TextButton")
+    titleBtn.Size, titleBtn.Position = UDim2.new(0.5, -12, 0, 25), UDim2.new(0.5, 4, 0, 377)
+    titleBtn.BackgroundColor3, titleBtn.BorderSizePixel = Color3.fromRGB(190, 140, 40), 0
+    titleBtn.Font, titleBtn.TextSize, titleBtn.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
+    titleBtn.TextTruncate = Enum.TextTruncate.AtEnd
+    titleBtn.Parent = f
+    Instance.new("UICorner", titleBtn).CornerRadius = UDim.new(0, 6)
+
+    local popup = Instance.new("Frame")
+    popup.Size, popup.Position = UDim2.fromOffset(200, 340), UDim2.fromOffset(252, 0)
+    popup.BackgroundColor3, popup.BorderSizePixel = Color3.fromRGB(24, 24, 30), 0
+    popup.Visible, popup.Parent = false, f
+    Instance.new("UICorner", popup).CornerRadius = UDim.new(0, 8)
+
+    local function popBtn(text, color, y)
+        local b = Instance.new("TextButton")
+        b.Size, b.Position = UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y)
+        b.BackgroundColor3, b.BorderSizePixel = color, 0
+        b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
+        b.Text, b.Parent = text, popup
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        return b
+    end
+    local box = Instance.new("TextBox")
+    box.Size, box.Position = UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 8)
+    box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(40, 40, 50), 0
+    box.Font, box.TextSize, box.TextColor3 = Enum.Font.Gotham, 12, Color3.new(1, 1, 1)
+    box.PlaceholderText, box.ClearTextOnFocus, box.Text = "Ketik title sendiri...", false, P.Title or ""
+    box.Parent = popup
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+    local setBtn = popBtn("PASANG TITLE KETIKAN", Color3.fromRGB(46, 160, 90), 40)
+    local clearBtn = popBtn("HAPUS TITLE", Color3.fromRGB(150, 60, 60), 68)
+    local list = Instance.new("ScrollingFrame")
+    list.Size, list.Position = UDim2.new(1, -16, 1, -104), UDim2.fromOffset(8, 96)
+    list.BackgroundTransparency, list.BorderSizePixel = 1, 0
+    list.ScrollBarThickness, list.CanvasSize = 4, UDim2.new()
+    list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    list.Parent = popup
+    local layout = Instance.new("UIListLayout", list)
+    layout.Padding = UDim.new(0, 3)
+
+    local optionBtns = {}
+    local function refreshTitle()
+        titleBtn.Text = "TITLE: " .. (P.Title or "-")
+        for name, b in pairs(optionBtns) do
+            b.BackgroundColor3 = (P.Title == name) and Color3.fromRGB(190, 140, 40) or Color3.fromRGB(55, 55, 70)
+        end
+    end
+    local function applyTitle(t)
+        P.SetTitle(t)
+        box.Text = P.Title or ""
+        refreshTitle()
+    end
+    for _, name in ipairs(TITLE_OPTIONS) do
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1, -6, 0, 24)
+        b.BackgroundColor3, b.BorderSizePixel = Color3.fromRGB(55, 55, 70), 0
+        b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 11, Color3.new(1, 1, 1)
+        b.Text, b.Parent = name, list
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        optionBtns[name] = b
+        b.MouseButton1Click:Connect(function() applyTitle(name) end)
+    end
+    setBtn.MouseButton1Click:Connect(function() applyTitle(box.Text) end)
+    clearBtn.MouseButton1Click:Connect(function() applyTitle("") end)
+    titleBtn.MouseButton1Click:Connect(function() popup.Visible = not popup.Visible end)
+    refreshTitle()
+
     info.Size, info.Position = UDim2.new(1, -16, 0, 118), UDim2.fromOffset(8, 408)
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
