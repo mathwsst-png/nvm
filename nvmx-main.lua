@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.27"
+-- N4TH_VERSION = "1.5.28"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.28: DUMP WINGS: isi panel MenuGui (WingsPanel, LegendaryWizard, Gacha, Store) + handler tombolnya (konstanta & upvalue = katalog wings / remote equip), ItemDB dicoba scan ulang bila kosong, daftar remote & Skin diringkas
 --   * v1.5.27: DUMP WINGS: hasil dump tampil di jendela layar (bisa dipilih & disalin manual, per halaman), tombol SALIN HALAMAN / SALIN SEMUA, lebih banyak cadangan clipboard, status menyebut fungsi clipboard yang ada
 --   * v1.5.26: DUMP WINGS: clipboard dicoba lewat setclipboard/toclipboard/set_clipboard/Clipboard.set (dipotong bila terlalu besar), hasil juga disimpan ke file T0R_wings_dump.txt
 --   * v1.5.25: DUMP TAG & TITLE diganti DUMP WINGS: katalog semua wings (ItemDB, kind/slot sekategori, rarity, atribut, remote, GUI, memori), ditandai ada/tidak di backpack
@@ -33,7 +34,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.27"
+local N4TH_VERSION = "1.5.28"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3652,7 +3653,8 @@ function P.DumpItems()
     end
     local function ownMark(id) return owned[id] and ("ADA di backpack x" .. tostring(owned[id])) or "tidak di backpack" end
 
-    -- 1. semua item di ItemDB yang berbau wings
+    -- 1. semua item di ItemDB yang berbau wings (ItemDB kosong = scan awal belum dapat: coba scan ulang)
+    if next(ItemDB) == nil then pcall(scanGame) end
     local ids = {}
     for id, it in pairs(ItemDB) do
         if type(id) == "number" and type(it) == "table" then ids[#ids + 1] = id end
@@ -3756,7 +3758,8 @@ function P.DumpItems()
             for _, o in ipairs(root:GetDescendants()) do
                 n = n + 1
                 if n % 500 == 0 then task.wait() end
-                if o.Name ~= "Tiles" and rsFound < 80 and (hasPat(o.Name, WING_PATS) or hasPat(o.Name, COSM_PATS)) then
+                if o.Name ~= "Tiles" and rsFound < 80 and not o.Name:match("^Skin%d+$") and not o.Name:match("^RoleSkin_")
+                    and (hasPat(o.Name, WING_PATS) or hasPat(o.Name, COSM_PATS)) then
                     rsFound = rsFound + 1
                     add("  " .. o:GetFullName() .. " | " .. o.ClassName)
                 end
@@ -3772,11 +3775,10 @@ function P.DumpItems()
         for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
             if o:IsA("RemoteEvent") or o:IsA("RemoteFunction") then
                 rc = rc + 1
-                if rc > 120 then add("  ...") break end
-                add("  " .. o:GetFullName() .. " | " .. o.ClassName)
+                if rc <= 20 then add("  " .. o:GetFullName() .. " | " .. o.ClassName) end
             end
         end
-        if rc == 0 then add("  (tidak ada)") end
+        add("  total remote: " .. rc .. " (nama diacak; 20 pertama ditampilkan)")
     end
     -- isi Configuration/Folder bernama wing/cosmetic (nilai child + atribut)
     do
@@ -3826,6 +3828,118 @@ function P.DumpItems()
         end
         walk(PlayerGui, 0)
         if gfound == 0 then add("  (tidak ada)") end
+    end
+
+    -- 6b. isi panel MenuGui yang berkaitan dengan wings (teks, gambar, atribut tiap elemen)
+    local panelRoots = {}
+    do
+        local mg = PlayerGui:FindFirstChild("MenuGui")
+        add("[PANEL] isi panel wings / legendary / gacha / store (MenuGui):")
+        for _, pname in ipairs({ "WingsPanel", "LegendaryWizard", "Gacha", "Store" }) do
+            local root = mg and mg:FindFirstChild(pname)
+            if not root then
+                add("  == " .. pname .. ": tidak ada ==")
+            else
+                panelRoots[#panelRoots + 1] = root
+                local desc = root:GetDescendants()
+                add(("  == %s (%d turunan, vis=%s) =="):format(pname, #desc, tostring(root.Visible)))
+                local shown = 0
+                for _, o in ipairs(desc) do
+                    if shown >= 100 then add("  ...") break end
+                    local img = (o:IsA("ImageLabel") or o:IsA("ImageButton")) and tostring(o.Image) ~= ""
+                    if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") or o:IsA("ValueBase") or img then
+                        shown = shown + 1
+                        local extra = ""
+                        for k, v in pairs(o:GetAttributes()) do extra = extra .. " @" .. tostring(k) .. "=" .. tostring(v) end
+                        local val = ""
+                        if o:IsA("ValueBase") then pcall(function() val = " value=" .. tostring(o.Value) end) end
+                        add("  " .. o:GetFullName():gsub("^.-MenuGui%.", "") .. " | " .. describeObj(o) .. val .. extra)
+                    end
+                end
+            end
+        end
+    end
+
+    -- 6c. handler tombol di panel itu: konstanta teks + upvalue (tabel katalog wings, remote equip / beli)
+    add("[HANDLER] handler tombol di panel wings / legendary / gacha / store:")
+    do
+        local function tblSummary(t, cap)
+            local parts, n = {}, 0
+            for k, v in pairs(t) do
+                n = n + 1
+                if n > cap then parts[#parts + 1] = "..." break end
+                local tv = typeof(v)
+                if tv == "table" then
+                    local c = 0
+                    for _ in pairs(v) do c = c + 1 end
+                    parts[#parts + 1] = tostring(k) .. "={" .. c .. "}"
+                elseif tv == "Instance" then
+                    parts[#parts + 1] = tostring(k) .. "=<" .. v:GetFullName() .. ">"
+                elseif tv == "string" or tv == "number" or tv == "boolean" then
+                    parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+                else
+                    parts[#parts + 1] = tostring(k) .. "<" .. tv .. ">"
+                end
+            end
+            return table.concat(parts, ", ")
+        end
+        local function strConsts(fn, cap)
+            local cl = {}
+            for _, c in pairs(consts(fn)) do
+                if type(c) == "string" then
+                    cl[#cl + 1] = c
+                    if #cl >= cap then break end
+                end
+            end
+            return table.concat(cl, ", ")
+        end
+        if type(getconnections) ~= "function" then
+            add("  (getconnections tidak tersedia)")
+        else
+            local nBtn, nLines = 0, 0
+            for _, root in ipairs(panelRoots) do
+                for _, o in ipairs(root:GetDescendants()) do
+                    if nBtn >= 25 or nLines >= 150 then break end
+                    if o:IsA("GuiButton") then
+                        for _, sigName in ipairs({ "Activated", "MouseButton1Click" }) do
+                            local okS, sig = pcall(function() return o[sigName] end)
+                            local okC, conns = false, nil
+                            if okS and sig then okC, conns = pcall(getconnections, sig) end
+                            if okC and type(conns) == "table" and #conns > 0 then
+                                nBtn = nBtn + 1
+                                add("  [" .. o:GetFullName():gsub("^.-MenuGui%.", "") .. "] " .. sigName .. " (" .. #conns .. " koneksi)")
+                                for ci, c in ipairs(conns) do
+                                    if ci > 2 then break end
+                                    local fn = connFunction(c)
+                                    if fn then
+                                        pcall(function()
+                                            add("    konstanta: " .. strConsts(fn, 30))
+                                            nLines = nLines + 1
+                                            for uk, u in pairs(upvalues(fn)) do
+                                                local tu = typeof(u)
+                                                if tu == "table" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] tabel: " .. tblSummary(u, 25))
+                                                elseif tu == "Instance" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] " .. u:GetFullName())
+                                                elseif tu == "function" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] fungsi, konstanta: " .. strConsts(u, 15))
+                                                elseif tu == "string" or tu == "number" or tu == "boolean" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] " .. tostring(u))
+                                                end
+                                                nLines = nLines + 1
+                                                if nLines >= 150 then break end
+                                            end
+                                        end)
+                                    end
+                                end
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+            if nBtn == 0 then add("  (tidak ada koneksi tombol terbaca)") end
+        end
     end
 
     -- 7. memori: tabel data yang memuat teks/kunci wings (daftar cosmetic, shop, equip) + fungsi yang menyebut wings
