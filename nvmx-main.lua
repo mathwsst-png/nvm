@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.21"
+-- N4TH_VERSION = "1.5.22"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.22: tombol minimize (- / +) untuk membuka/menutup isi UI
 --   * v1.5.21: pemilih title tampilan (Legendary, Dr., dst + ketik sendiri), hanya di layar sendiri
 --   * v1.5.20: tag nama dicari di seluruh GameGui (tanpa Camera): cocokkan jumlah huruf GameName + terdekat ke tengah layar
 --   * v1.5.19: dump diperluas: struktur Camera, kandidat tag, isi TitleList/BadgeList/TitleState, konteks tabel GC
@@ -27,7 +28,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.21"
+local N4TH_VERSION = "1.5.22"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3886,6 +3887,40 @@ local function buildUI()
     info.BackgroundTransparency, info.TextXAlignment, info.TextYAlignment = 1, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
     info.Font, info.TextSize, info.TextColor3, info.TextWrapped = Enum.Font.Gotham, 12, Color3.fromRGB(200, 200, 210), true
     info.Text, info.Parent = "-", f
+    -- Minimize: tombol – / + di pojok kanan atas, tersisa hanya judul
+    local minBtn = Instance.new("TextButton")
+    minBtn.Size, minBtn.Position = UDim2.fromOffset(26, 20), UDim2.new(1, -34, 0, 4)
+    minBtn.BackgroundColor3, minBtn.BorderSizePixel = Color3.fromRGB(55, 55, 70), 0
+    minBtn.Font, minBtn.TextSize, minBtn.TextColor3 = Enum.Font.GothamBold, 16, Color3.new(1, 1, 1)
+    minBtn.Text, minBtn.ZIndex, minBtn.Parent = "-", 10, f
+    Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
+    local fullSize, isMin, hiddenKids = f.Size, false, {}
+    local function setMinimized(on)
+        if on == isMin then return end
+        if on then
+            hiddenKids = {}
+            for _, c in ipairs(f:GetChildren()) do
+                if c:IsA("GuiObject") and c ~= title and c ~= minBtn then
+                    hiddenKids[c] = c.Visible
+                    c.Visible = false
+                end
+            end
+            f.Size = UDim2.fromOffset(fullSize.X.Offset, 30)
+            minBtn.Text = "+"
+        else
+            for c, v in pairs(hiddenKids) do
+                if c.Parent then c.Visible = v end
+            end
+            hiddenKids = {}
+            f.Size = fullSize
+            minBtn.Text = "-"
+        end
+        isMin = on
+        G.N4TH_PlantMin = on -- tahan sampai script dijalankan ulang
+    end
+    minBtn.MouseButton1Click:Connect(function() setMinimized(not isMin) end)
+    if G.N4TH_PlantMin then setMinimized(true) end
+
     btn.MouseButton1Click:Connect(function()
         if P.Running then P.Stop() else P.Start() end
     end)
