@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.15"
+-- N4TH_VERSION = "1.5.16"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,11 +17,12 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.16: watermark nama @T-0R (panel kiri atas + tag di atas karakter)
 --   * v1.5.14: titik drop SEED: seed hasil break 200 -> drop di titik seed, lanjut break; selesai break seed diambil lagi untuk tanam
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.15"
+local N4TH_VERSION = "1.5.16"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3143,25 +3144,24 @@ local NAME_COLORS = ColorSequence.new({
 })
 local NAME_FONT = Enum.Font.FredokaOne
 
--- Cari tag nama di atas karakter sendiri: semua "BitmapText" di dalam Camera (kecuali Tiles),
--- pilih yang paling dekat ke tengah PlayerView (= karakter kita), bukan pemain lain.
-local function ownTagHolder(cam)
-    local pv = cam:FindFirstChild("PlayerView")
-    local center = pv and (pv.AbsolutePosition + pv.AbsoluteSize / 2)
+-- Cari tag nama di atas karakter sendiri: telusuri GUI (lewati "Tiles" yang isinya ribuan tile),
+-- kumpulkan semua "BitmapText", pilih yang paling dekat ke tengah PlayerView (= karakter kita).
+local lastWide, lastTagPath = 0, nil
+local function scanBitmap(root, center)
     local best, bestD
-    for _, child in ipairs(cam:GetChildren()) do
-        if child.Name ~= "Tiles" then
-            local list = child:GetDescendants()
-            list[#list + 1] = child
-            for _, o in ipairs(list) do
-                if o.Name == "BitmapText" and o.Parent and o.Parent:IsA("GuiObject") then
-                    local h = o.Parent
-                    local d = center and ((h.AbsolutePosition + h.AbsoluteSize / 2) - center).Magnitude or 0
-                    if not bestD or d < bestD then best, bestD = h, d end
+    local function walk(o, depth)
+        if depth > 6 then return end
+        for _, c in ipairs(o:GetChildren()) do
+            if c.Name ~= "Tiles" then
+                if c.Name == "BitmapText" and c:IsA("GuiObject") and o:IsA("GuiObject") then
+                    local d = center and ((o.AbsolutePosition + o.AbsoluteSize / 2) - center).Magnitude or 0
+                    if not bestD or d < bestD then best, bestD = o, d end
                 end
+                walk(c, depth + 1)
             end
         end
     end
+    walk(root, 0)
     return best
 end
 
@@ -3172,8 +3172,23 @@ local function nameHolders()
     local chat = PlayerGui:FindFirstChild("ChatGui")
     local hud = chat and chat:FindFirstChild("HUD")
     local panel = hud and hud:FindFirstChild("PlayerPanel")
-    local tag = cam and (cam:FindFirstChild("NameTag") or ownTagHolder(cam))
-    if tag and not tag:FindFirstChild("BitmapText") and cam then tag = ownTagHolder(cam) or tag end
+    local pv = cam and cam:FindFirstChild("PlayerView")
+    local center = pv and (pv.AbsolutePosition + pv.AbsoluteSize / 2)
+    local tag = cam and cam:FindFirstChild("NameTag")
+    if not (tag and tag:FindFirstChild("BitmapText")) then
+        tag = cam and scanBitmap(cam, center)
+        if not tag and gg and os.clock() - lastWide > 5 then -- cadangan: seluruh GameGui (jarang)
+            lastWide = os.clock()
+            tag = scanBitmap(gg, center)
+        end
+    end
+    if tag then
+        local path = tag:GetFullName()
+        if path ~= lastTagPath then
+            lastTagPath = path
+            print("[n4th-plant] tag nama ketemu: " .. path)
+        end
+    end
     return tag, panel and panel:FindFirstChild("Name")
 end
 
