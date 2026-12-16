@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.23"
+-- N4TH_VERSION = "1.5.26"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,9 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.26: DUMP WINGS: clipboard dicoba lewat setclipboard/toclipboard/set_clipboard/Clipboard.set (dipotong bila terlalu besar), hasil juga disimpan ke file T0R_wings_dump.txt
+--   * v1.5.25: DUMP TAG & TITLE diganti DUMP WINGS: katalog semua wings (ItemDB, kind/slot sekategori, rarity, atribut, remote, GUI, memori), ditandai ada/tidak di backpack
+--   * v1.5.24: fix "Mulai dari awal" hanya mendeteksi pohon baru: pencari data pohon disamakan dengan n4th-main (struktur tileChanged + validasi bentuk tabel), tabel usang dicari ulang otomatis
 --   * v1.5.23: rebrand T-0R + UI baru (5 tab: Utama, Titik, Break, Title, Lain), lebih ringan & rapi
 --   * v1.5.22: tombol minimize (- / +) untuk membuka/menutup isi UI
 --   * v1.5.21: pemilih title tampilan (Legendary, Dr., dst + ketik sendiri), hanya di layar sendiri
@@ -29,7 +32,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.23"
+local N4TH_VERSION = "1.5.26"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3877,9 +3880,29 @@ function P.DumpItems()
 
     local text = table.concat(out, "\n")
     for _, line in ipairs(out) do print(line) end
-    local copied = false
-    if type(setclipboard) == "function" then copied = pcall(setclipboard, text) end
-    return #out, copied
+    -- salin: coba semua nama fungsi clipboard executor; kalau teks terlalu besar, coba versi dipotong;
+    -- selalu simpan juga ke file (workspace executor) sebagai cadangan
+    local copied = nil
+    local clipFns = { { "setclipboard", setclipboard }, { "toclipboard", toclipboard }, { "set_clipboard", set_clipboard },
+        { "Clipboard.set", type(Clipboard) == "table" and Clipboard.set or nil } }
+    for _, size in ipairs({ #text, 100000, 30000 }) do
+        if not copied and size <= #text then
+            local chunk = size == #text and text or (text:sub(1, size) .. "\n...(dipotong)")
+            for _, c in ipairs(clipFns) do
+                if type(c[2]) == "function" and pcall(c[2], chunk) then
+                    copied = c[1] .. (size == #text and "" or (" (dipotong " .. size .. " huruf)"))
+                    break
+                end
+            end
+        end
+    end
+    local saved = nil
+    if type(writefile) == "function" then
+        local fname = "T0R_wings_dump.txt"
+        if pcall(writefile, fname, text) then saved = fname end
+    end
+    P.DumpFile = saved
+    return #out, copied, saved
 end
 
 local function buildUI()
@@ -4185,9 +4208,13 @@ local function buildUI()
         b:SetAttribute("Busy", true)
         b.Text = "MENCARI..."
         task.spawn(function()
-            local ok, lines, copied = pcall(P.DumpItems)
+            local ok, lines, copied, saved = pcall(P.DumpItems)
             if ok then
-                P.UpdateStatus = ("Dump %d baris%s"):format(lines, copied and " (disalin ke clipboard)" or " (lihat console)")
+                local where = {}
+                if copied then where[#where + 1] = "clipboard via " .. copied end
+                if saved then where[#where + 1] = "file " .. saved end
+                if #where == 0 then where[1] = "executor tidak punya clipboard/writefile, lihat console (F9)" end
+                P.UpdateStatus = ("Dump %d baris: %s"):format(lines, table.concat(where, " + "))
             else
                 P.UpdateStatus = "Dump gagal: " .. tostring(lines)
                 warn("[T-0R] dump: " .. tostring(lines))
