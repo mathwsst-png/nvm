@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.28"
+-- N4TH_VERSION = "1.5.29"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.29: tab baru Wings: pilih wings dari katalog ItemDB (slot back) untuk dipakai di layar sendiri; DETEKSI tabel equip karakter lewat memori, LEPAS mengembalikan wings asli
 --   * v1.5.28: DUMP WINGS: isi panel MenuGui (WingsPanel, LegendaryWizard, Gacha, Store) + handler tombolnya (konstanta & upvalue = katalog wings / remote equip), ItemDB dicoba scan ulang bila kosong, daftar remote & Skin diringkas
 --   * v1.5.27: DUMP WINGS: hasil dump tampil di jendela layar (bisa dipilih & disalin manual, per halaman), tombol SALIN HALAMAN / SALIN SEMUA, lebih banyak cadangan clipboard, status menyebut fungsi clipboard yang ada
 --   * v1.5.26: DUMP WINGS: clipboard dicoba lewat setclipboard/toclipboard/set_clipboard/Clipboard.set (dipotong bila terlalu besar), hasil juga disimpan ke file T0R_wings_dump.txt
@@ -34,7 +35,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.28"
+local N4TH_VERSION = "1.5.29"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3557,6 +3558,7 @@ RunService:BindToRenderStep("n4thNameFx", Enum.RenderPriority.Last.Value + 1, na
 ---------------------------------------------------------------------
 local Gui
 function P.Cleanup()
+    pcall(P.ClearWings)
     P.Running = false
     releaseInput()
     Input.active = false
@@ -3589,6 +3591,97 @@ function P.CopyText(text)
     end
     return nil, have
 end
+
+-- ---------- WINGS TAMPILAN (hanya di layar sendiri) ----------
+-- Cari tabel "equip" karakter di memori: tabel dengan field back = id item slot back (atau 0) dan
+-- field slot lain berisi angka. Wings dipakai dengan mengganti field back di tabel itu (data lokal).
+function P.FindEquip()
+    if type(getgc_) ~= "function" then return nil, "getgc tidak tersedia di executor" end
+    local ok, gc = pcall(getgc_, true)
+    if not ok or type(gc) ~= "table" then return nil, "getgc gagal" end
+    local slotKeys = { face = true, hand = true, hair = true, head = true, shirt = true, pants = true, feet = true,
+        neck = true, body = true, hat = true, shoes = true, front = true, mask = true, eyes = true }
+    local cands = {}
+    for i, t in ipairs(gc) do
+        if i % 3000 == 0 then task.wait() end
+        if type(t) == "table" and t ~= ItemDB and t ~= Refs.World then
+            pcall(function()
+                local b = rawget(t, "back")
+                if type(b) == "number" and (b == 0 or (type(ItemDB[b]) == "table" and ItemDB[b].slot == "back")) then
+                    local other = 0
+                    for k, v in pairs(t) do
+                        if k ~= "back" and slotKeys[k] and type(v) == "number" then other = other + 1 end
+                    end
+                    if other >= 1 then cands[#cands + 1] = t end
+                end
+            end)
+        end
+    end
+    local lines = { ("== T-0R EQUIP: %d kandidat tabel equip =="):format(#cands) }
+    for n, t in ipairs(cands) do
+        local parts, c = {}, 0
+        for k, v in pairs(t) do
+            c = c + 1
+            if c > 14 then parts[#parts + 1] = "..." break end
+            local tv = type(v)
+            if tv == "number" or tv == "string" or tv == "boolean" then
+                local nm = (tv == "number" and type(ItemDB[v]) == "table") and (" (" .. tostring(ItemDB[v].name) .. ")") or ""
+                parts[#parts + 1] = tostring(k) .. "=" .. tostring(v) .. nm
+            else
+                parts[#parts + 1] = tostring(k) .. "<" .. tv .. ">"
+            end
+        end
+        lines[#lines + 1] = ("  #%d: %s"):format(n, table.concat(parts, ", "))
+        if n >= 15 then lines[#lines + 1] = "  ..." break end
+    end
+    P.EquipReport = table.concat(lines, "\n")
+    if #cands == 0 then
+        P.EquipTbl = nil
+        return 0, P.EquipReport
+    end
+    -- pilih milik sendiri: wings yang dipakai harus ada di backpack (atau kosong = 0)
+    local pick
+    for _, t in ipairs(cands) do
+        local b = rawget(t, "back")
+        if type(b) == "number" and b > 0 and invCount(b) > 0 then pick = t break end
+    end
+    pick = pick or cands[1]
+    if P.EquipTbl ~= pick then P.EquipOrig = nil end
+    P.EquipTbl = pick
+    if P.EquipOrig == nil then P.EquipOrig = rawget(pick, "back") end
+    return #cands, P.EquipReport
+end
+
+-- pakai wings id (hanya di data lokal / tampilan sendiri). Hasil: true, pesan | false, alasan
+function P.SetWings(id)
+    local t = P.EquipTbl
+    if not t or rawget(t, "back") == nil then
+        local n = P.FindEquip()
+        t = P.EquipTbl
+        if not n or n == 0 or not t then return false, "Tabel equip tidak ketemu (tekan DETEKSI untuk detail)" end
+    end
+    P.WingsId = id
+    local ok = pcall(function() t.back = id end)
+    if not ok then return false, "Gagal mengubah data equip" end
+    return true, ""
+end
+
+function P.ClearWings()
+    P.WingsId = nil
+    local t = P.EquipTbl
+    if t and P.EquipOrig ~= nil then pcall(function() t.back = P.EquipOrig end) end
+end
+
+-- jaga wings pilihan: game bisa menimpa field back dari server; tulis ulang tiap 0.1 dtk
+task.spawn(function()
+    while alive() do
+        local id, t = P.WingsId, P.EquipTbl
+        if id and t then
+            pcall(function() if rawget(t, "back") ~= id then t.back = id end end)
+        end
+        task.wait(0.1)
+    end
+end)
 
 function P.DumpItems()
     local WING_PATS = { "wing", "sayap" }
@@ -4106,7 +4199,7 @@ local function buildUI()
     local statusLbl = label(pill, "-", 26, 0, IW - 34, 28, 11, C.text)
 
     -- tab
-    local TABS = { "Utama", "Titik", "Break", "Title", "Lain" }
+    local TABS = { "Utama", "Titik", "Break", "Title", "Wings", "Lain" }
     local pages, tabBtns, curTab = {}, {}, "Utama"
     local refreshUI
     local function showTab(name)
@@ -4120,8 +4213,8 @@ local function buildUI()
         if refreshUI then refreshUI() end
     end
     for i, name in ipairs(TABS) do
-        local b = button(body, name, PAD + (i - 1) * 52, 34, 48, 26, C.card, function() showTab(name) end)
-        b.TextSize = 11
+        local b = button(body, name, PAD + (i - 1) * 43, 34, 40, 26, C.card, function() showTab(name) end)
+        b.TextSize = 10
         tabBtns[name] = b
         pages[name] = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(PAD, 68), Size = UDim2.fromOffset(IW, 266), Visible = false }, body)
     end
@@ -4308,6 +4401,90 @@ local function buildUI()
     refreshTitle()
 
     ---------------------------------------------------------------
+    -- TAB WINGS (pilih wings, tampil di layar sendiri)
+    ---------------------------------------------------------------
+    local pW = pages.Wings
+    local wInfo = new("TextLabel", {
+        BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(IW, 42),
+        Text = "Pilih wings di bawah. Hanya tampil di layarmu; efek ke pemain lain / server tidak dijamin.",
+        TextSize = 10, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, pW)
+    round(wInfo, 8)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 4) }, wInfo)
+    local wSearch = new("TextBox", {
+        BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 80), Size = UDim2.fromOffset(IW, 26),
+        Text = "", PlaceholderText = "Cari wings (mis. legend, crystal)...", PlaceholderColor3 = C.sub, ClearTextOnFocus = false,
+        Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
+    }, pW)
+    round(wSearch, 8)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, wSearch)
+    local wList = new("ScrollingFrame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 112), Size = UDim2.fromOffset(IW, 150),
+        ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, pW)
+    new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, wList)
+    local wingsFilled = false
+    local function fillWings()
+        for _, c in ipairs(wList:GetChildren()) do
+            if c:IsA("TextButton") then c:Destroy() end
+        end
+        local q = wSearch.Text:lower()
+        local items = {}
+        for id, it in pairs(ItemDB) do
+            if type(id) == "number" and type(it) == "table" and it.slot == "back" and it.kind == "cloth"
+                and type(it.name) == "string" and it.name:lower():find("wing", 1, true)
+                and (q == "" or it.name:lower():find(q, 1, true)) then
+                items[#items + 1] = { id = id, name = it.name }
+            end
+        end
+        table.sort(items, function(a, b) return a.name < b.name end)
+        wingsFilled = next(ItemDB) ~= nil
+        for i, e in ipairs(items) do
+            local own = invCount(e.id) > 0
+            local b = new("TextButton", {
+                BackgroundColor3 = (P.WingsId == e.id) and C.accent or C.card2, BorderSizePixel = 0, Size = UDim2.fromOffset(IW - 6, 26),
+                Text = e.name .. (own and "  (punya)" or ""), TextSize = 11, TextColor3 = C.white, Font = Enum.Font.GothamBold,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = i,
+            }, wList)
+            round(b, 6)
+            new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, b)
+            b.MouseButton1Click:Connect(function()
+                task.spawn(function()
+                    local ok, msg = P.SetWings(e.id)
+                    wInfo.Text = ok and ("Wings dipakai: " .. e.name .. "\nTampil di layarmu; ketuk LEPAS untuk kembali.") or tostring(msg)
+                    fillWings()
+                end)
+            end)
+        end
+        if #items == 0 then
+            wInfo.Text = next(ItemDB) == nil and "ItemDB belum terbaca" or "Tidak ada wings yang cocok"
+        end
+    end
+    wSearch:GetPropertyChangedSignal("Text"):Connect(fillWings)
+    button(pW, "DETEKSI", 0, 48, 126, 26, C.accent, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MENCARI..."
+        task.spawn(function()
+            local n, rep = P.FindEquip()
+            if n and n > 0 then
+                wInfo.Text = ("Tabel equip ketemu (%d kandidat). Pilih wings di bawah."):format(n)
+            else
+                wInfo.Text = tostring(rep)
+            end
+            if P.OpenViewer and rep then pcall(P.OpenViewer, tostring(rep)) end
+            b.Text = "DETEKSI"
+            b:SetAttribute("Busy", false)
+        end)
+    end)
+    button(pW, "LEPAS", 134, 48, 126, 26, Color3.fromRGB(150, 60, 60), function()
+        P.ClearWings()
+        wInfo.Text = "Wings dikembalikan ke aslinya"
+        fillWings()
+    end)
+
+    ---------------------------------------------------------------
     -- TAB LAIN (update & dump)
     ---------------------------------------------------------------
     local pO = pages.Lain
@@ -4478,6 +4655,8 @@ local function buildUI()
             local gridN = 0
             for _ in pairs(P.Grid) do gridN = gridN + 1 end
             setText(gridInfo, ("Tile grid: %d\nBreak: %d\nPlace: %d"):format(gridN, P.Broken, P.Placed))
+        elseif curTab == "Wings" then
+            if not wingsFilled then fillWings() end
         elseif curTab == "Lain" then
             setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
         end
