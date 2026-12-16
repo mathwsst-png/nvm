@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.9"
+-- N4TH_VERSION = "1.5.10"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -18,7 +18,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.9"
+local N4TH_VERSION = "1.5.10"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -1866,7 +1866,7 @@ local function collectLoop(opts)
                 for _, d in ipairs(fresh) do
                     local near = abs(d.x - s.x) <= 3.5 and abs(d.y - cy) <= 3.5
                     local backoff = DropFail[d.uid] and now < DropFail[d.uid]
-                    if near and (d.failN or 0) < 2 and not backoff then
+                    if near and (d.failN or 0) < 2 and not backoff and not inDropZone(d) then -- tumpukan titik drop: sentuhan saja (remote ditolak server, fix66 main)
                         if takeDrop(d) then took = true end
                         task.wait(0.05)
                     elseif not target and not d.pending and not d.display then
@@ -1888,7 +1888,7 @@ local function collectLoop(opts)
                             local ok = walkToTile(tx, ty, 15)
                             if live() then
                                 task.wait(0.25) -- game memungut sendiri saat badan menyentuh
-                                if ok and (d.n or 0) > 0 and table.find(Drops.list or {}, d) then
+                                if ok and (d.n or 0) > 0 and table.find(Drops.list or {}, d) and not inDropZone(d) then
                                     DropFail[d.uid] = nil
                                     takeDrop(d)
                                 end
