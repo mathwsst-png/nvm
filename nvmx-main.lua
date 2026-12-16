@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.11"
+-- N4TH_VERSION = "1.5.12"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -15,10 +15,11 @@
 --             blok habis -> isi ulang dari titik drop, ulangi sampai stok di titik drop habis -> lanjut tanam
 --   * v1.5.9: AUTO COLLECT ala n4th-main (fix71): collector radius jalan terus di semua fase, gems + seed + block
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
+--   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.11"
+local N4TH_VERSION = "1.5.12"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -54,6 +55,7 @@ local P = {
         DropAt = 200,          -- blok hasil panen sebanyak ini -> pergi drop (maksimal inventori 200)
         CollectFirst = true,   -- panen selesai: ambil dulu drop hasil panen sebelum respawn
         CollectMaxSec = 180,   -- batas waktu mengambil drop per siklus
+        RouteDrop = true,      -- blok penuh (200) saat ambil drop panen: respawn -> drop di titik drop -> lanjut ambil sisanya (ala Auto Route Drop main)
         BreakPhase = true,     -- setelah drop: place + break di grid, isi ulang dari titik drop
         PlaceMs = 150,         -- jeda setelah tiap place (fase break, minimal 140)
         BreakMs = 210,         -- jeda tiap pukulan (minimal 200; server ~0.22 dtk)
@@ -1910,24 +1912,73 @@ local function collectLoop(opts)
     return true, result
 end
 
--- Ambil drop hasil panen sampai blok penuh (200) atau tidak ada lagi.
+local doDrop -- didefinisikan setelah collectHarvest (dipakai siklus route drop)
+
+-- Blok penuh di tengah ambil drop panen (ala Auto Route Drop n4th-main):
+-- catat posisi -> respawn -> jalan ke titik drop dari spawn -> drop semua blok panen -> balik ke posisi tadi.
+-- true = siap lanjut mengambil sisa drop; false = gagal (pakai alur lama: respawn biasa).
+local function routeDropCycle()
+    local s = playerState()
+    if not s or s.dead then return false end
+    local rx, ry = startNode(s)
+    P.Status = "Blok penuh (200): respawn, drop di titik drop, lalu lanjut ambil drop panen"
+    if not respawnAndWait(live) then return false end
+    P.Respawns = P.Respawns + 1
+    -- bersihkan cache rute / skip (Snap tetap dipertahankan supaya drop lama tidak ikut diambil)
+    table.clear(BadEdge) table.clear(CSkip) table.clear(CTry) table.clear(DropFail)
+    Reach = nil
+    if not live() then return false end
+    doDrop(1)
+    if not live() then return false end
+    if blockFull(harvestBlocks()) then return false end -- drop gagal, blok masih penuh
+    P.Status = "Drop selesai: kembali ke area drop panen"
+    if rx and hookInput() then
+        MoveCond = live
+        Input.active = true
+        walkToTile(rx, ry, 60)
+        releaseInput()
+        Input.active = false
+    end
+    return true
+end
+
+-- Ambil drop hasil panen sampai tidak ada lagi. Blok penuh (200) -> routeDropCycle lalu lanjut.
 local function collectHarvest()
     if not Snap or not Snap.ok then P.Status = "Daftar drop lama belum tercatat; ambil drop dilewati (aman)" return false end
     local blocks = harvestBlocks()
     P.Status = "Panen selesai: menunggu drop jatuh..."
     task.wait(1.0)
-    local ok, result = collectLoop({
-        filter = freshFilter(blocks), full = function() return blockFull(blocks) end,
-        maxSec = P.Config.CollectMaxSec or 180, label = "Ambil drop hasil panen",
-    })
-    if not ok then P.Status = tostring(result) .. "; ambil drop dilewati" return false end
-    if result == "penuh" then P.Status = "Blok penuh (200): respawn..."
-    elseif result == "habis" then P.Status = "Semua drop hasil panen sudah diambil" end
+    local cycles, tStart = 0, os.clock()
+    while live() do
+        local ok, result = collectLoop({
+            filter = freshFilter(blocks), full = function() return blockFull(blocks) end,
+            maxSec = P.Config.CollectMaxSec or 180, label = "Ambil drop hasil panen",
+        })
+        if not ok then P.Status = tostring(result) .. "; ambil drop dilewati" return false end
+        if result == "habis" then
+            P.Status = "Semua drop hasil panen sudah diambil"
+            return true
+        end
+        if result ~= "penuh" then return true end -- waktu habis
+        -- blok penuh: masih ada drop panen yang tertinggal di world?
+        local canRoute = P.Config.RouteDrop ~= false and dropPointOk() and os.clock() >= (P.DropOffUntil or 0)
+        local remaining = #matchDrops(freshFilter(blocks), os.clock(), true)
+        if not canRoute or remaining == 0 then
+            P.Status = "Blok penuh (200): respawn..."
+            return true
+        end
+        cycles = cycles + 1
+        if cycles > 40 or os.clock() - tStart > 1800 then return true end
+        if not routeDropCycle() then
+            P.Status = "Route drop gagal; lanjut respawn biasa"
+            return true
+        end
+    end
     return true
 end
 
 -- Pergi ke titik drop, jatuhkan blok yang penuh.
-local function doDrop(limitArg)
+function doDrop(limitArg)
     local items = dropList(limitArg)
     if #items == 0 then return end
     local s = playerState()
