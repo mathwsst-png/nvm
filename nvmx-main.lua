@@ -272,53 +272,225 @@ local function scanGame()
 end
 
 -- Data pohon: [y * worldWidth + x] = { p = waktu tanam server }.
--- Struktur ini diambil dari fungsi World.tileChanged, sama seperti referensi utama.
-local function findTreeRefs()
-    Refs.Trees = nil
+-- Dicari lewat struktur kode game (sama dengan n4th-main): World.tileChanged memegang tabel pohon
+-- + fungsi simpan pohon; tabel yang dipegang KEDUANYA = tabel pohon. Kalau gagal, cadangan:
+-- telusuri upvalue lebih dalam dan validasi bentuk tabel terhadap seed yang benar-benar ada di world.
+local Tree = { mode = "idx", key = "p", scanAt = 0 }
+
+function Tree.treeConnFn(c)
+    if type(c) == "function" then return c end
+    local ok, fn = pcall(function() return c.Function end)
+    if ok and type(fn) == "function" then return fn end
+    if type(getconnectionfunction) == "function" then
+        ok, fn = pcall(getconnectionfunction, c)
+        if ok and type(fn) == "function" then return fn end
+    end
+end
+
+-- Tabel ini cocok jadi data pohon? Kosong = boleh (world tanpa pohon).
+function Tree.treeTableOk(t)
+    local w = Refs.World
+    if type(t) ~= "table" or t == w or getmetatable(t) ~= nil or rawget(t, "fg") ~= nil then return false end
+    local n = 0
+    for k, v in pairs(t) do
+        n = n + 1
+        if n > 6 then break end
+        if type(k) ~= "number" or type(v) ~= "table" or type(rawget(v, "p")) ~= "number" then return false end
+        if w and type(w.w) == "number" and type(w.h) == "number" and (k < 0 or k >= w.w * w.h) then return false end
+    end
+    return true
+end
+
+-- Tabel ini data pohon? Hasil: mode ("idx" / "xy" / "rows"), nama field waktu tanam.
+-- Dicek terhadap seed yang ada di world, jadi tabel lain yang kebetulan mirip tidak ikut terpilih.
+function Tree.treeShape(t)
+    local w = Refs.World
+    if type(t) ~= "table" or not w or t == w or rawget(t, "fg") ~= nil then return nil end
+    local W, H = w.w, w.h
+    if type(W) ~= "number" or type(H) ~= "number" then return nil end
+    local okT, st = pcall(function() return workspace:GetServerTimeNow() end)
+    if not okT then st = os.time() end
+    local function timeKey(e)
+        if type(e) == "number" then
+            return (abs(e - st) < 86400 * 90) and "#" or nil
+        end
+        if type(e) ~= "table" then return nil end
+        local pv = rawget(e, "p")
+        if type(pv) == "number" and abs(pv - st) < 86400 * 90 then return "p" end
+        for fk, fv in pairs(e) do
+            if type(fv) == "number" and abs(fv - st) < 86400 * 90 then return fk end
+        end
+        return nil
+    end
+    local function seedAt(x, y)
+        local row = w.fg[y]
+        local id = row and row[x]
+        local it = id and ItemDB[id]
+        return it ~= nil and it.kind == "seed"
+    end
+    local checked, good, bad, mode, pk = 0, 0, 0, nil, nil
+    for k, v in pairs(t) do
+        checked = checked + 1
+        if checked > 10 then break end
+        local x, y, e, m = nil, nil, nil, nil
+        if type(k) == "number" and k % 1 == 0 and k >= 0 then
+            if type(v) == "table" and k < H and timeKey(v) == nil then
+                local kx, ve = next(v)
+                if type(kx) == "number" and kx >= 0 and kx < W then x, y, e, m = kx, k, ve, "rows" end
+            elseif k < W * H then
+                x, y, e, m = k % W, k // W, v, "idx"
+            end
+        elseif type(k) == "string" then
+            local a, b = string.match(k, "^(%d+),(%d+)$")
+            if a then x, y, e, m = tonumber(a), tonumber(b), v, "xy" end
+        end
+        if not x then return nil end
+        if mode and mode ~= m then return nil end
+        mode = m
+        local tk = timeKey(e)
+        if tk and seedAt(x, y) then
+            good = good + 1
+            pk = (tk == "#") and "p" or tk
+        else
+            bad = bad + 1 -- data lama (pohon sudah dipanen) masih tersimpan: boleh sedikit
+        end
+    end
+    if good == 0 or bad > good then return nil end
+    return mode, pk
+end
+
+function Tree.findTreesStruct()
     local w = Refs.World
     if not w then return false end
-    local function readUps(fn)
-        return upvalues(fn)
-    end
+    local roots = {}
     for _, name in ipairs({ "tileChanged", "treeChanged", "setTree" }) do
-        local root = rawget(w, name)
-        if type(root) == "function" then
-            local roots = readUps(root)
-            local tables = {}
-            for _, u in pairs(roots) do if type(u) == "table" and u ~= w then tables[u] = true end end
-            for _, u in pairs(roots) do
-                if type(u) == "function" then
-                    for _, v in pairs(readUps(u)) do
-                        if type(v) == "table" and tables[v] then Refs.Trees = v return true end
+        local f = rawget(w, name)
+        if type(f) == "function" then roots[#roots + 1] = f end
+    end
+    for _, root in ipairs(roots) do
+        local ups = upvalues(root)
+        local tset = {}
+        for _, u in pairs(ups) do
+            if type(u) == "table" and u ~= w then tset[u] = true end
+        end
+        for _, g in pairs(ups) do
+            if type(g) == "function" then
+                local gu = upvalues(g)
+                local hasW, nT, shared = false, 0, {}
+                for _, v in pairs(gu) do
+                    if rawequal(v, w) then
+                        hasW = true
+                    elseif type(v) == "table" then
+                        nT = nT + 1
+                        if tset[v] then shared[#shared + 1] = v end
                     end
                 end
-            end
-            for t in pairs(tables) do
-                local n, good = 0, true
-                for k, v in pairs(t) do
-                    n = n + 1
-                    if type(k) ~= "number" or (type(v) ~= "table" and type(v) ~= "number") then good = false break end
-                    if n >= 4 then break end
+                -- fungsi simpan pohon: upvalue sedikit (World + 2 tabel), satu tabel sama dengan tileChanged
+                if hasW and nT <= 3 and #shared == 1 and Tree.treeTableOk(shared[1]) then
+                    Refs.Trees, Tree.mode, Tree.key = shared[1], "idx", "p"
+                    return true
                 end
-                if good then Refs.Trees = t return true end
+            end
+        end
+        -- cadangan: tabel milik tileChanged yang isinya jelas data pohon
+        for t in pairs(tset) do
+            if next(t) ~= nil and Tree.treeTableOk(t) and Tree.treeShape(t) == "idx" then
+                Refs.Trees, Tree.mode, Tree.key = t, "idx", "p"
+                return true
             end
         end
     end
-    -- Fallback: temukan tabel pohon dari GC berdasarkan timestamp server.
-    local now = workspace:GetServerTimeNow()
+    return false
+end
+
+-- Telusuri upvalue fungsi game (isi World, handler remote world, RunService) sampai ketemu tabel pohon.
+function Tree.findTreesDeep()
+    local w = Refs.World
+    if not w then return false end
+    local queue, seenF, seenT, nF = {}, {}, {}, 0
+    local function addFn(fn)
+        if type(fn) == "function" and not seenF[fn] then queue[#queue + 1] = fn end
+    end
+    local function tryTable(t)
+        if seenT[t] then return false end
+        seenT[t] = true
+        local mode, pk = Tree.treeShape(t)
+        if mode then
+            Refs.Trees, Tree.mode, Tree.key = t, mode, pk
+            return true
+        end
+        return false
+    end
+    for _, v in pairs(w) do
+        if type(v) == "table" then
+            if tryTable(v) then return true end
+        elseif type(v) == "function" then
+            addFn(v)
+        end
+    end
+    if type(getconnections) == "function" then
+        local wr = ReplicatedStorage:FindFirstChild("WorldRemotes")
+        for _, ev in ipairs(wr and wr:GetChildren() or {}) do
+            if ev:IsA("RemoteEvent") then
+                local ok, conns = pcall(getconnections, ev.OnClientEvent)
+                if ok and type(conns) == "table" then
+                    for _, c in pairs(conns) do addFn(Tree.treeConnFn(c)) end
+                end
+            end
+        end
+        local RS = game:GetService("RunService")
+        for _, name in ipairs({ "RenderStepped", "Heartbeat", "Stepped" }) do
+            local okS, sig = pcall(function() return RS[name] end)
+            if okS and sig then
+                local ok, conns = pcall(getconnections, sig)
+                if ok and type(conns) == "table" then
+                    for _, c in pairs(conns) do addFn(Tree.treeConnFn(c)) end
+                end
+            end
+        end
+    end
+    local i = 1
+    while i <= #queue and nF < 1500 do
+        local fn = queue[i]
+        i = i + 1
+        if not seenF[fn] then
+            seenF[fn] = true
+            nF = nF + 1
+            for _, u in pairs(upvalues(fn)) do
+                if type(u) == "table" then
+                    if tryTable(u) then return true end
+                elseif type(u) == "function" then
+                    addFn(u)
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function findTreeRefs()
+    Refs.Trees, Tree.mode, Tree.key = nil, "idx", "p"
+    local w = Refs.World
+    if not w then return false end
+    -- 1) cara utama: struktur World.tileChanged (jalan walau world belum punya pohon)
+    local okS, foundS = pcall(Tree.findTreesStruct)
+    if okS and foundS == true then return true end
+    Refs.Trees, Tree.mode, Tree.key = nil, "idx", "p"
+    -- 2) cadangan: telusuri upvalue lebih dalam (butuh world yang sudah ada pohonnya)
+    pcall(Tree.findTreesDeep)
+    if Refs.Trees then return true end
+    -- 3) cadangan terakhir: getgc, tapi divalidasi dengan treeShape (bukan sekadar tabel angka)
     if type(getgc_) == "function" then
         local ok, objects = pcall(getgc_, true)
         if ok and type(objects) == "table" then
+            local n = 0
             for _, t in pairs(objects) do
                 if type(t) == "table" and t ~= w and rawget(t, "fg") == nil then
-                    local n, hits = 0, 0
-                    for k, v in pairs(t) do
-                        n = n + 1
-                        if type(k) == "number" and type(v) == "table" and type(v.p) == "number" and abs(v.p-now) < 86400*90 then hits = hits + 1 end
-                        if n > 40 then break end
-                    end
-                    if hits > 0 then Refs.Trees = t return true end
+                    local mode, pk = Tree.treeShape(t)
+                    if mode then Refs.Trees, Tree.mode, Tree.key = t, mode, pk return true end
                 end
+                n = n + 1
+                if n % 4000 == 0 then task.wait() end
             end
         end
     end
@@ -328,9 +500,19 @@ end
 local function treeEntry(x, y)
     local w, t = Refs.World, Refs.Trees
     if not w or not t then return nil end
-    local e = t[y * w.w + x]
+    local e
+    if Tree.mode == "xy" then
+        e = t[x .. "," .. y]
+    elseif Tree.mode == "rows" then
+        local r = t[y]
+        e = type(r) == "table" and r[x] or nil
+    else
+        e = t[y * w.w + x]
+    end
     if type(e) == "number" then return { p = e } end
-    return type(e) == "table" and e or nil
+    if type(e) ~= "table" then return nil end
+    if Tree.key ~= "p" then return { p = rawget(e, Tree.key) } end
+    return e
 end
 
 ---------------------------------------------------------------------
@@ -2186,6 +2368,7 @@ local function harvestScan(px, py, startI)
     local filter = reachFilter(startI)
     local focus = P.Config.SeedId -- nil = semua seed
     local rows, nextReady, scanned, total = {}, nil, 0, 0
+    local withEntry = 0
     for y = 0, H - 1 do
         local frow = w.fg[y]
         if frow then
@@ -2197,6 +2380,7 @@ local function harvestScan(px, py, startI)
                         total = total + 1
                         local entry = treeEntry(x, y)
                         if entry and type(entry.p) == "number" then
+                            withEntry = withEntry + 1
                             local readyAt = entry.p + (item.grow or 0)
                             if st >= readyAt then
                                 local idx = y * W + x
@@ -2220,6 +2404,12 @@ local function harvestScan(px, py, startI)
             task.wait()
             if not live() then return nil, nil, nextReady, total end
         end
+    end
+    -- Ada seed di world tapi tidak satu pun punya data tanam: tabel pohon salah/usang -> cari ulang
+    if total > 0 and withEntry == 0 and os.clock() >= Tree.scanAt then
+        Tree.scanAt = os.clock() + 5
+        Refs.Trees = nil
+        pcall(findTreeRefs)
     end
     local order = {}
     for y in pairs(rows) do order[#order + 1] = y end
