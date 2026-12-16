@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.10"
+-- N4TH_VERSION = "1.5.11"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -18,7 +18,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.10"
+local N4TH_VERSION = "1.5.11"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -55,9 +55,9 @@ local P = {
         CollectFirst = true,   -- panen selesai: ambil dulu drop hasil panen sebelum respawn
         CollectMaxSec = 180,   -- batas waktu mengambil drop per siklus
         BreakPhase = true,     -- setelah drop: place + break di grid, isi ulang dari titik drop
-        PlaceMs = 250,         -- jeda setelah tiap place (fase break)
-        BreakMs = 220,         -- jeda tiap pukulan (minimal 200)
-        AfterBreakMs = 250,    -- jeda setelah block pecah
+        PlaceMs = 150,         -- jeda setelah tiap place (fase break, minimal 140)
+        BreakMs = 210,         -- jeda tiap pukulan (minimal 200; server ~0.22 dtk)
+        AfterBreakMs = 120,    -- jeda setelah block pecah
         BreakMaxSec = 3600,    -- batas waktu satu fase break
         AutoCollect = true,    -- collector radius jalan terus (port collectTick/remoteTick n4th-main)
         CollectGems = true,    -- gems (id 112) ikut diambil
@@ -2468,7 +2468,12 @@ local function breakRound(blockId, tiles, gf)
     local R = reach()
     local first = playerState()
     if not first or first.dead then return false end
-    forceTakeTiles(tiles, 1.5)
+    if P.NeedSweep then
+        P.NeedSweep = false
+        takeAfterBreak(tiles) -- sapu penuh SEKALI per ronde (seperti Drops.waitSpawn main)
+    else
+        forceTakeTiles(tiles, 1.5)
+    end
     -- 1) place
     for _, t in ipairs(tiles) do
         if not live() then break end
@@ -2520,8 +2525,9 @@ local function breakRound(blockId, tiles, gf)
                 task.wait(gap)
                 if fgIdAt(a.x, a.y) ~= a.id then
                     P.Broken = P.Broken + 1
-                    task.wait((P.Config.AfterBreakMs or 250) / 1000)
-                    takeAfterBreak(tiles)
+                    P.NeedSweep = true
+                    task.wait((P.Config.AfterBreakMs or 120) / 1000)
+                    forceTakeTiles(tiles, 0.3, true) -- sapu cepat; collector latar yang mengambil sisanya
                 elseif a.n > 60 then
                     BreakSkip[key] = os.clock() + 30
                     P.Status = ("Pukulan tidak memecahkan (%d,%d), dilewati (akses lock?)"):format(a.x, a.y)
@@ -2533,7 +2539,8 @@ local function breakRound(blockId, tiles, gf)
             end
         elseif a.n > 0 then
             P.Broken = P.Broken + 1
-            takeAfterBreak(tiles)
+            P.NeedSweep = true
+            forceTakeTiles(tiles, 0.3, true)
         end
     end
     if acted then forceTakeTiles(tiles, 1.5) end
