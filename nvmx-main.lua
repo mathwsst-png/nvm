@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.18"
+-- N4TH_VERSION = "1.5.19"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,6 +17,7 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.19: dump diperluas: struktur Camera, kandidat tag, isi TitleList/BadgeList/TitleState, konteks tabel GC
 --   * v1.5.18: tombol DUMP TAG & TITLE (isi tag nama + pencarian title Dr./Legendary di GUI, ReplicatedStorage, memori)
 --   * v1.5.17: watermark nama @T-0R (panel + tag di atas karakter), dijaga tiap frame agar tidak balik ke nama asli
 --   * v1.5.16: watermark nama @T-0R (panel kiri atas + tag di atas karakter)
@@ -24,7 +25,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.18"
+local N4TH_VERSION = "1.5.19"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3375,6 +3376,50 @@ function P.DumpTags()
         add("[TAG] holder tidak ketemu")
     end
 
+    -- 1b. struktur Camera (tanpa isi Tiles) + semua kandidat tag nama
+    lastWide = 0
+    add("[CAM] struktur GameGui.World.Camera:")
+    do
+        local gg = PlayerGui:FindFirstChild("GameGui")
+        local world = gg and gg:FindFirstChild("World")
+        local cam = world and world:FindFirstChild("Camera")
+        if not cam then
+            add("  (Camera tidak ada)")
+        else
+            local lines = 0
+            local function tree(o, depth)
+                if depth > 5 or lines >= 140 then return end
+                for _, c in ipairs(o:GetChildren()) do
+                    if lines >= 140 then return end
+                    lines = lines + 1
+                    if c.Name == "Tiles" then
+                        add(("  "):rep(depth + 1) .. "Tiles (" .. #c:GetChildren() .. " anak, dilewati)")
+                    else
+                        add(("  "):rep(depth + 1) .. describeObj(c) .. " (" .. #c:GetChildren() .. " anak)")
+                        tree(c, depth + 1)
+                    end
+                end
+            end
+            tree(cam, 0)
+            local pv = cam:FindFirstChild("PlayerView")
+            local center = pv and (pv.AbsolutePosition + pv.AbsoluteSize / 2)
+            add("[CAM] pusat PlayerView: " .. tostring(center))
+            local function cands(o, depth)
+                if depth > 8 then return end
+                for _, c in ipairs(o:GetChildren()) do
+                    if c.Name ~= "Tiles" then
+                        if c.Name == "BitmapText" and o:IsA("GuiObject") then
+                            local d = center and ((o.AbsolutePosition + o.AbsoluteSize / 2) - center).Magnitude or -1
+                            add(("  kandidat tag: %s | pos=%s size=%s jarak=%.0f"):format(o:GetFullName(), tostring(o.AbsolutePosition), tostring(o.AbsoluteSize), d))
+                        end
+                        cands(c, depth + 1)
+                    end
+                end
+            end
+            cands(cam, 0)
+        end
+    end
+
     -- 2. cari elemen berbau title di seluruh GUI (lewati Tiles & GUI script ini)
     add("[GUI] pencarian elemen title/Dr./Legendary:")
     local found, cap = 0, 60
@@ -3408,6 +3453,50 @@ function P.DumpTags()
     end
     if rsFound == 0 then add("  (tidak ada)") end
 
+    -- 3b. isi Configuration title/badge + GUI title
+    local function dumpConfig(o, label, cap)
+        if not o then add("[CFG] " .. label .. ": tidak ada") return end
+        add("[CFG] " .. label .. " (" .. o:GetFullName() .. "): " .. #o:GetChildren() .. " anak")
+        local n = 0
+        for _, c in ipairs(o:GetChildren()) do
+            n = n + 1
+            if n > cap then add("  ...") break end
+            local v = ""
+            pcall(function() v = " = " .. tostring(c.Value) end)
+            add("  " .. c.ClassName .. " '" .. c.Name .. "'" .. v)
+        end
+        local attrs = o:GetAttributes()
+        local an = 0
+        for k, v in pairs(attrs) do
+            an = an + 1
+            if an > cap then add("  ...") break end
+            add("  attr " .. tostring(k) .. " = " .. tostring(v))
+        end
+    end
+    dumpConfig(PlayerGui:FindFirstChild("TitleState"), "TitleState", 60)
+    dumpConfig(ReplicatedStorage:FindFirstChild("TitleList"), "TitleList", 80)
+    dumpConfig(ReplicatedStorage:FindFirstChild("BadgeList"), "BadgeList", 40)
+    do
+        local st = PlayerGui:FindFirstChild("SecretTitle")
+        add("[CFG] SecretTitle: " .. (st and (st.ClassName .. ", " .. #st:GetDescendants() .. " turunan") or "tidak ada"))
+        if st then
+            local n = 0
+            for _, c in ipairs(st:GetDescendants()) do
+                n = n + 1
+                if n > 25 then add("  ...") break end
+                add("  " .. c:GetFullName():gsub("^.-SecretTitle", "SecretTitle") .. " | " .. describeObj(c))
+            end
+        end
+    end
+    do
+        local an = 0
+        for k, v in pairs(LocalPlayer:GetAttributes()) do
+            an = an + 1
+            if an > 40 then break end
+            add("[ATTR] LocalPlayer." .. tostring(k) .. " = " .. tostring(v))
+        end
+    end
+
     -- 4. cari tabel data di memori yang berisi teks Legendary / Dr.
     add("[GC] tabel yang memuat teks title:")
     local gcFound = 0
@@ -3433,6 +3522,15 @@ function P.DumpTags()
                         if #hits > 0 then
                             gcFound = gcFound + 1
                             add("  tabel #" .. gcFound .. ": " .. table.concat(hits, ", "))
+                            local ctx, cn = {}, 0
+                            for k, val in pairs(v) do
+                                if type(val) == "string" or type(val) == "number" then
+                                    cn = cn + 1
+                                    if cn > 60 then break end
+                                    ctx[#ctx + 1] = tostring(k) .. "=" .. tostring(val)
+                                end
+                            end
+                            add("    isi: " .. table.concat(ctx, ", "))
                         end
                     end)
                     if not ok then break end
