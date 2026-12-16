@@ -3125,6 +3125,146 @@ local function fetchLatestScript()
 end
 
 ---------------------------------------------------------------------
+-- WATERMARK NAMA @T-0R (hanya di layar sendiri)
+---------------------------------------------------------------------
+-- Nama asli (huruf gambar "BitmapText") disembunyikan, diganti teks beranimasi:
+-- warna gradient mengalir + denyut halus. Pemain lain tetap melihat nama asli.
+local TextService = game:GetService("TextService")
+local RunService = game:GetService("RunService")
+local Misc = { CustomName = true, NameText = "@T-0R" }
+local NameFx = { t0 = os.clock() }
+
+local NAME_COLORS = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.00, Color3.fromRGB(170, 90, 255)),
+    ColorSequenceKeypoint.new(0.25, Color3.fromRGB(60, 205, 255)),
+    ColorSequenceKeypoint.new(0.50, Color3.fromRGB(255, 110, 210)),
+    ColorSequenceKeypoint.new(0.75, Color3.fromRGB(60, 205, 255)),
+    ColorSequenceKeypoint.new(1.00, Color3.fromRGB(170, 90, 255)),
+})
+local NAME_FONT = Enum.Font.FredokaOne
+
+local function nameHolders()
+    local gg = PlayerGui:FindFirstChild("GameGui")
+    local world = gg and gg:FindFirstChild("World")
+    local cam = world and world:FindFirstChild("Camera")
+    local chat = PlayerGui:FindFirstChild("ChatGui")
+    local hud = chat and chat:FindFirstChild("HUD")
+    local panel = hud and hud:FindFirstChild("PlayerPanel")
+    return cam and cam:FindFirstChild("NameTag"), panel and panel:FindFirstChild("Name")
+end
+
+local function textWidth(text, size)
+    local ok, v = pcall(TextService.GetTextSize, TextService, text, size, NAME_FONT, Vector2.new(2000, 200))
+    return (ok and v.X or #text * size * 0.55) + 6
+end
+
+local function makeLabel(holder, size, isTag)
+    local lb = Instance.new("TextLabel")
+    lb.Name = "n4thName"
+    lb.BackgroundTransparency = 1
+    lb.Font = NAME_FONT
+    lb.TextSize = size
+    lb.TextColor3 = Color3.new(1, 1, 1)
+    lb.Text = Misc.NameText
+    lb.ZIndex = isTag and 1017 or 10
+    if isTag then
+        lb.AnchorPoint = Vector2.new(0.5, 0.5)
+        lb.Position = UDim2.fromScale(0.5, 0.5)
+    else
+        lb.AnchorPoint = Vector2.new(0, 0.5)
+        lb.Position = UDim2.new(0, 3, 0.5, 0)
+        lb.TextXAlignment = Enum.TextXAlignment.Left
+    end
+    local st = Instance.new("UIStroke")
+    st.Thickness = 2
+    st.Color = Color3.fromRGB(25, 12, 40)
+    st.Transparency = 0.1
+    st.Parent = lb
+    local gr = Instance.new("UIGradient")
+    gr.Color = NAME_COLORS
+    gr.Rotation = 12
+    gr.Parent = lb
+    local sc = Instance.new("UIScale")
+    sc.Parent = lb
+    lb.Parent = holder
+    return { holder = holder, bitmap = holder:FindFirstChild("BitmapText"), label = lb, gr = gr, sc = sc,
+        size = size, isTag = isTag, text = nil, w = 0 }
+end
+
+local function dropEntry(e)
+    if not e then return end
+    pcall(function() e.label:Destroy() end)
+    if e.bitmap then pcall(function() e.bitmap.Visible = true end) end
+    if e.isTag and e.bitmap then
+        pcall(function()
+            local bw = e.bitmap.Size.X.Offset
+            e.holder.Size = UDim2.fromOffset(bw, e.holder.Size.Y.Offset)
+            local wr = e.holder:FindFirstChild("Wrench")
+            if wr then wr.Position = UDim2.fromOffset(bw + 4, wr.Position.Y.Offset) end
+        end)
+    end
+end
+
+local function nameRestore()
+    dropEntry(NameFx.tag)
+    dropEntry(NameFx.panel)
+    NameFx.tag, NameFx.panel = nil, nil
+end
+
+local function nameKeep(e, holder, size, isTag)
+    if not holder then
+        dropEntry(e)
+        return nil
+    end
+    if not e or e.holder ~= holder or not e.label.Parent then
+        dropEntry(e)
+        e = makeLabel(holder, size, isTag)
+    end
+    if e.text ~= Misc.NameText then
+        e.text = Misc.NameText
+        e.label.Text = Misc.NameText
+        e.w = textWidth(Misc.NameText, size)
+    end
+    if e.bitmap and e.bitmap.Visible then e.bitmap.Visible = false end
+    if isTag then
+        local h = math.max(holder.Size.Y.Offset, size + 6)
+        if e.label.Size.X.Offset ~= e.w or e.label.Size.Y.Offset ~= h then
+            e.label.Size = UDim2.fromOffset(e.w, h)
+        end
+        if holder.Size.X.Offset ~= e.w then
+            holder.Size = UDim2.fromOffset(e.w, holder.Size.Y.Offset)
+        end
+        local wr = holder:FindFirstChild("Wrench")
+        if wr and wr.Position.X.Offset ~= e.w + 4 then
+            wr.Position = UDim2.fromOffset(e.w + 4, wr.Position.Y.Offset)
+        end
+    else
+        e.label.Size = UDim2.new(1, -6, 1, 0)
+    end
+    return e
+end
+
+local holderAt, animAt = 0, 0
+local NameConn = RunService.RenderStepped:Connect(function()
+    if not alive() or not Misc.CustomName then return end
+    local now = os.clock()
+    if now - holderAt > 1.5 then
+        holderAt = now
+        local tag, panelName = nameHolders()
+        NameFx.tag = nameKeep(NameFx.tag, tag, 22, true)
+        NameFx.panel = nameKeep(NameFx.panel, panelName, 21, false)
+    end
+    if now - animAt < 1 / 12 then return end
+    animAt = now
+    local t = now - NameFx.t0
+    local offset = Vector2.new(((t * 0.45) % 2) - 1, 0)
+    local pulse = 1 + 0.045 * math.sin(t * 3.2)
+    local tg, pn = NameFx.tag, NameFx.panel
+    if tg then tg.gr.Offset = offset; tg.sc.Scale = pulse end
+    if pn then pn.gr.Offset = offset; pn.sc.Scale = pulse end
+end)
+
+---------------------------------------------------------------------
 -- UI KECIL
 ---------------------------------------------------------------------
 local Gui
@@ -3134,6 +3274,9 @@ function P.Cleanup()
     Input.active = false
     unhookInput()
     if G.N4TH_Plant == P then G.N4TH_Plant = nil end
+    Misc.CustomName = false
+    pcall(function() NameConn:Disconnect() end)
+    pcall(nameRestore)
     if Gui then pcall(function() Gui:Destroy() end) end
 end
 
