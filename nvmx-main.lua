@@ -1,5 +1,5 @@
 -- n4th-plant.lua | Auto Plant Cycle
--- N4TH_VERSION = "1.5.16"
+-- N4TH_VERSION = "1.5.17"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -17,12 +17,13 @@
 --             diambil, drop di sekitar titik drop tidak diambil, backoff remote cepat (0.2s .. 1.5s)
 --   * v1.5.12: blok penuh (200) saat ambil drop panen -> respawn, drop di titik drop, balik & lanjut ambil sisa drop (ala Auto Route Drop main)
 --   * v1.5.13: STOP lalu LANJUT meneruskan tahap terakhir; tombol MULAI DARI AWAL; blok penuh -> respawn dulu baru ke titik drop
+--   * v1.5.17: watermark nama @T-0R (panel + tag di atas karakter), dijaga tiap frame agar tidak balik ke nama asli
 --   * v1.5.16: watermark nama @T-0R (panel kiri atas + tag di atas karakter)
 --   * v1.5.14: titik drop SEED: seed hasil break 200 -> drop di titik seed, lanjut break; selesai break seed diambil lagi untuk tanam
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.16"
+local N4TH_VERSION = "1.5.17"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3264,6 +3265,7 @@ local function nameKeep(e, holder, size, isTag)
         e.label.Text = Misc.NameText
         e.w = textWidth(Misc.NameText, size)
     end
+    e.bitmap = holder:FindFirstChild("BitmapText") or e.bitmap
     if e.bitmap and e.bitmap.Visible then e.bitmap.Visible = false end
     if isTag then
         local h = math.max(holder.Size.Y.Offset, size + 6)
@@ -3284,24 +3286,33 @@ local function nameKeep(e, holder, size, isTag)
 end
 
 local holderAt, animAt = 0, 0
-local NameConn = RunService.RenderStepped:Connect(function()
+local function nameFrame()
     if not alive() or not Misc.CustomName then return end
     local now = os.clock()
-    if now - holderAt > 1.5 then
+    local tg, pn = NameFx.tag, NameFx.panel
+    local gone = (tg and not tg.holder.Parent) or (pn and not pn.holder.Parent)
+    if gone or now - holderAt > (tg and pn and 1.5 or 0.4) then -- cari holder baru (jarang)
         holderAt = now
         local tag, panelName = nameHolders()
-        NameFx.tag = nameKeep(NameFx.tag, tag, 22, true)
-        NameFx.panel = nameKeep(NameFx.panel, panelName, 21, false)
+        tg = nameKeep(tg, tag, 22, true)
+        pn = nameKeep(pn, panelName, 21, false)
+    else
+        -- tiap frame: sembunyikan lagi nama asli kalau game menampilkannya, jaga ukuran & teks
+        if tg then tg = nameKeep(tg, tg.holder, 22, true) end
+        if pn then pn = nameKeep(pn, pn.holder, 21, false) end
     end
-    if now - animAt < 1 / 12 then return end
+    NameFx.tag, NameFx.panel = tg, pn
+    if now - animAt < 1 / 12 then return end -- animasi 12 fps (hemat CPU)
     animAt = now
     local t = now - NameFx.t0
     local offset = Vector2.new(((t * 0.45) % 2) - 1, 0)
     local pulse = 1 + 0.045 * math.sin(t * 3.2)
-    local tg, pn = NameFx.tag, NameFx.panel
     if tg then tg.gr.Offset = offset; tg.sc.Scale = pulse end
     if pn then pn.gr.Offset = offset; pn.sc.Scale = pulse end
-end)
+end
+-- Prioritas setelah semua script game, supaya nama asli tidak sempat tampil sedetik pun
+pcall(function() RunService:UnbindFromRenderStep("n4thNameFx") end)
+RunService:BindToRenderStep("n4thNameFx", Enum.RenderPriority.Last.Value + 1, nameFrame)
 
 ---------------------------------------------------------------------
 -- UI KECIL
@@ -3314,7 +3325,7 @@ function P.Cleanup()
     unhookInput()
     if G.N4TH_Plant == P then G.N4TH_Plant = nil end
     Misc.CustomName = false
-    pcall(function() NameConn:Disconnect() end)
+    pcall(function() RunService:UnbindFromRenderStep("n4thNameFx") end)
     pcall(nameRestore)
     if Gui then pcall(function() Gui:Destroy() end) end
 end
