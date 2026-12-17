@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.32"
+-- N4TH_VERSION = "1.5.33"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -35,10 +35,11 @@
 --   * v1.5.14: titik drop SEED: seed hasil break 200 -> drop di titik seed, lanjut break; selesai break seed diambil lagi untuk tanam
 --   * v1.5.31: fase break dipercepat (place 60ms, pukul 110ms, jeda pecah 30ms); semua fitur dump (wings, diagnosa, ekonomi) + jendela hasil + log error dihapus
 --   * v1.5.32: state (tahap terakhir, titik, grid, setelan) disimpan ke T0R_state.json; setelah disconnect + script dijalankan ulang -> lanjut otomatis dari tahap terakhir
+--   * v1.5.33: AUTO RECONNECT dirombak (terlempar dari world / di luar world -> langsung masuk lagi tanpa batas percobaan, script tetap jalan & lanjut dari tahap terakhir) + ANTI AFK / ANTI DISCONNECT
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.32"
+local N4TH_VERSION = "1.5.33"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -70,6 +71,9 @@ local P = {
         RespawnRetrySec = 60,  -- seed masih kosong setelah respawn: ulangi respawn tiap sekian detik
         AutoStart = false,
         AutoResume = true,     -- script dijalankan ulang setelah disconnect: lanjut otomatis dari tahap terakhir
+        AutoReconnect = true,  -- terlempar dari world / di luar world: langsung masuk lagi lalu lanjut
+        ReconnectWorld = "",   -- world tujuan reconnect (kosong = world terakhir yang dimasuki)
+        AntiAfk = true,        -- cegah kick idle Roblox (Player.Idled + ping berkala)
         GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
         PlantDirt = true,      -- Dirt (termasuk Grass)
         PlantWood = true,      -- Wooden Platform
@@ -264,6 +268,12 @@ local function scanGame()
             end
             if not Refs.Net then local o, y = pcall(isNet, v) if o and y then Refs.Net = v end end
             if not Refs.Menu then local o, y = pcall(isMenu, v) if o and y then Refs.Menu = v end end
+            if not Refs.GMenu then
+                local o, y = pcall(function()
+                    return type(rawget(v, "openBackpack")) == "function" and type(rawget(v, "ui")) == "table"
+                end)
+                if o and y then Refs.GMenu = v end -- menu game: enter(nama world) / openPicker (sama dengan n4th-main)
+            end
             local o, n = pcall(itemDbSize, v)
             if o and n > bestN then bestDb, bestN = v, n end
         elseif tv == "function" and (not Refs.SetTile or not Refs.Punch) and v ~= isSetTileFn and v ~= isPunchFn then
@@ -885,7 +895,7 @@ local function walkTo(cx, y, cond)
     return false
 end
 
-local function live() return alive() and P.Running end
+local function live() return alive() and P.Running and not P.Reconnecting end
 
 ---------------------------------------------------------------------
 -- PATHFINDING A* + GERAK ANTAR-TILE
@@ -2944,9 +2954,9 @@ end
 -- sekitar titik drop dan berhenti saat karakter sedang men-drop (P.Dropping).
 local function startAutoCollector()
     task.spawn(function()
-        while live() do
+        while alive() and P.Running do
             local ok, err = pcall(function()
-                if P.Config.AutoCollect == false or P.Dropping then return end
+                if P.Reconnecting or P.Config.AutoCollect == false or P.Dropping then return end
                 if not findDropList() then return end
                 local s = playerState()
                 if not s or s.dead then return end
@@ -3282,12 +3292,16 @@ function P.Start(fresh)
     startAutoCollector()
     P.LoopActive = true
     task.spawn(function()
-        while live() do
-            local ok, err = pcall(step)
-            if not ok then
-                P.Status = "Error: " .. tostring(err):sub(1, 120)
-                warn("[T-0R] " .. tostring(err))
-                task.wait(1)
+        while alive() and P.Running do
+            if P.Reconnecting then
+                task.wait(0.3) -- reconnect sedang masuk world lagi; tahap terakhir tetap tersimpan
+            else
+                local ok, err = pcall(step)
+                if not ok then
+                    P.Status = "Error: " .. tostring(err):sub(1, 120)
+                    warn("[T-0R] " .. tostring(err))
+                    task.wait(1)
+                end
             end
         end
         releaseInput()
@@ -3303,6 +3317,226 @@ function P.Restart() -- Stop (kalau jalan) lalu mulai dari awal
 end
 
 function P.Stop() P.Running = false end
+
+---------------------------------------------------------------------
+-- AUTO RECONNECT (dirombak v1.5.33) + ANTI AFK / ANTI DISCONNECT
+--   * Terlempar dari world (event WorldClosed) ATAU berada di luar world (nama world kosong): script TIDAK mati,
+--     langsung masuk lagi ke world tujuan lewat menu game (tanpa jeda tetap, tanpa batas percobaan, jeda antar
+--     percobaan 0.3s -> maks 6s), lalu referensi game dipulihkan dan kerja dilanjutkan dari tahap terakhir.
+--   * Anti AFK: Player.Idled + ping berkala tiap 4 menit (kick idle Roblox = 20 menit).
+-- Dibungkus fungsi sendiri: file ini sudah mendekati batas 200 local di level atas.
+---------------------------------------------------------------------
+do (function()
+    local RJ = { last = "", count = 0, busy = false, status = "-", conns = {} }
+    P.RJ = RJ
+    local AFK = { conns = {}, count = 0, last = os.clock() }
+    P.AFK = AFK
+
+    local function inWorldName()
+        local w = Refs.World
+        local n = w and rawget(w, "name")
+        return type(n) == "string" and n or ""
+    end
+
+    function RJ.target()
+        local t = tostring(P.Config.ReconnectWorld or ""):upper()
+        t = t:gsub("[^A-Z0-9]", "")
+        if t ~= "" then return t end
+        return RJ.last
+    end
+
+    -- masuk world lewat menu game (sama seperti ketik nama world lalu Enter), port enterWorld n4th-main
+    local function enterWorld(name)
+        local w = Refs.World
+        if not w or name == "" then return false, "nama world tidak diketahui" end
+        local oldFg = rawget(w, "fg")
+        local done = false
+        for _, m in ipairs({ Refs.GMenu or false, Refs.Menu or false }) do
+            if m and type(rawget(m, "enter")) == "function" then
+                local ok, res, msg, hopping = pcall(m.enter, name)
+                if not ok then return false, tostring(res) end
+                if hopping == true then return false, tostring(msg), true end
+                if res == false then return false, tostring(msg) end
+                done = true
+                break
+            end
+        end
+        if not done then
+            if type(rawget(w, "enter")) ~= "function" then return false, "fungsi masuk world tidak ketemu" end
+            local ok, res, msg, hopping = pcall(w.enter, name)
+            if not ok then return false, tostring(res) end
+            if hopping == true then return false, tostring(msg), true end
+            if not res then return false, tostring(msg) end
+        end
+        local t0 = os.clock()
+        while alive() and os.clock() - t0 < 8 do
+            if rawget(w, "fg") ~= oldFg or inWorldName() == name then return true end
+            task.wait(0.1)
+        end
+        return false, "world penuh / dikunci / gagal"
+    end
+
+    -- referensi game basi (tabel World / State / Inventori berganti): cari ulang semuanya
+    local function rescanRefs()
+        pcall(unhookInput)
+        for _, k in ipairs({ "World", "Inv", "State", "Hud", "Gems", "Net", "Menu", "GMenu", "SetTile", "Punch", "Trees" }) do
+            Refs[k] = nil
+        end
+        Drops.list, Drops.update = nil, nil
+        local ok = pcall(scanGame)
+        pcall(findTreeRefs)
+        pcall(findDropList)
+        return ok
+    end
+
+    -- karakter hidup, berpijak, dan world sudah bernama
+    local function waitReady(maxSec)
+        local t0 = os.clock()
+        while alive() and os.clock() - t0 < maxSec do
+            local s = playerState()
+            if inWorldName() ~= "" and s and not s.dead and s.grounded then return true end
+            task.wait(0.2)
+        end
+        return false
+    end
+
+    function RJ.rejoin(reason, waitOut)
+        if RJ.busy or P.Config.AutoReconnect == false then return end
+        RJ.busy = true
+        local wasRunning = P.Running
+        if wasRunning then P.Reconnecting = true end -- loop utama & collector jeda; tahap terakhir tetap tersimpan
+        releaseInput()
+        Input.active = false
+        task.spawn(function()
+            local function finish()
+                P.Reconnecting = false
+                RJ.busy = false
+            end
+            if waitOut then -- beri game waktu keluar dari world (animasi pintu), maks 2.5 dtk
+                local t0 = os.clock()
+                while alive() and inWorldName() ~= "" and os.clock() - t0 < 2.5 do task.wait(0.1) end
+            end
+            local target = RJ.target()
+            if target == "" then
+                RJ.status = "World tujuan belum diketahui (isi 'World tujuan' atau masuk world dulu)"
+                finish()
+                return
+            end
+            local try, pause, ok = 0, 0.3, false
+            while alive() and P.Config.AutoReconnect ~= false do
+                try = try + 1
+                RJ.status = ("%s: masuk %s (percobaan %d)"):format(reason, target, try)
+                if wasRunning then P.Status = RJ.status end
+                if inWorldName() == target and playerState() then ok = true break end
+                local e, err = enterWorld(target)
+                if e then ok = true break end
+                RJ.status = ("Gagal masuk %s: %s (percobaan %d)"):format(target, tostring(err), try)
+                if try == 3 then rescanRefs() end -- mungkin referensi game sudah basi
+                task.wait(pause)
+                pause = math.min(6, pause * 1.6)
+            end
+            if ok then
+                task.wait(0.5)
+                if not waitReady(6) then
+                    rescanRefs()
+                    waitReady(20)
+                end
+                -- pulihkan referensi & cache untuk world yang baru dimasuki
+                pcall(unhookInput)
+                pcall(hookInput) -- bungkus ulang isDown yang sekarang
+                resetCaches()
+                Drops.list, Drops.update = nil, nil
+                pcall(findDropList)
+                if Snap then -- catatan drop lama hanya dipakai kalau uid drop yang sama masih ada
+                    local keep = false
+                    if Snap.world == inWorldName() and Drops.list then
+                        for _, d in ipairs(Drops.list) do
+                            if type(d) == "table" and d.uid ~= nil and Snap.uids[d.uid] then keep = true break end
+                        end
+                    end
+                    if not keep then Snap = nil end
+                end
+                pcall(findTreeRefs)
+                MoveCond = live
+                releaseInput()
+                Input.active = false
+                RJ.count = RJ.count + 1
+                RJ.status = ("Masuk lagi berhasil (%dx): %s"):format(RJ.count, target)
+                if wasRunning then P.Status = "Masuk lagi berhasil; lanjut dari tahap terakhir" end
+            end
+            finish()
+        end)
+    end
+
+    function RJ.onClosed()
+        RJ.rejoin("Terlempar dari world", true)
+    end
+
+    -- pasang pendengar WorldClosed (dipanggil setelah data game terbaca)
+    function RJ.hook()
+        if RJ.hooked then return end
+        local hooked = false
+        local net = Refs.Net
+        if type(net) == "table" and type(net.on) == "function" and type(net.EVENTS) == "table" and net.EVENTS.WorldClosed then
+            -- Net.on hanya MENDENGAR; listener tidak bisa dilepas, jadi dicek alive()
+            hooked = pcall(net.on, "WorldClosed", function() if alive() then RJ.onClosed() end end, function()
+                return inWorldName()
+            end)
+        end
+        if not hooked then
+            local wr = ReplicatedStorage:FindFirstChild("WorldRemotes")
+            local closed = wr and wr:FindFirstChild("WorldClosed")
+            if closed and closed:IsA("RemoteEvent") then
+                RJ.conns[#RJ.conns + 1] = closed.OnClientEvent:Connect(function()
+                    if alive() then RJ.onClosed() end
+                end)
+                hooked = true
+            end
+        end
+        RJ.hooked = hooked
+    end
+
+    -- pengawas: catat world terakhir; kalau di luar world > 1.5 dtk -> masuk lagi
+    task.spawn(function()
+        local outSince
+        while alive() do
+            task.wait(0.5)
+            local n = inWorldName()
+            if n ~= "" then
+                RJ.last = n
+                outSince = nil
+            elseif Refs.World and not RJ.busy and P.Config.AutoReconnect ~= false and RJ.target() ~= "" then
+                outSince = outSince or os.clock()
+                if os.clock() - outSince >= 1.5 then
+                    outSince = nil
+                    RJ.rejoin("Di luar world", false)
+                end
+            else
+                outSince = nil
+            end
+        end
+    end)
+
+    -- ---------- ANTI AFK / ANTI DISCONNECT ----------
+    local VirtualUser = game:GetService("VirtualUser")
+    local function poke()
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+        AFK.count = AFK.count + 1
+        AFK.last = os.clock()
+    end
+    AFK.conns[#AFK.conns + 1] = LocalPlayer.Idled:Connect(function()
+        if alive() and P.Config.AntiAfk ~= false then poke() end
+    end)
+    task.spawn(function() -- cadangan kalau Idled tidak pernah menyala di executor ini
+        while alive() do
+            task.wait(30)
+            if P.Config.AntiAfk ~= false and os.clock() - AFK.last > 240 then poke() end
+        end
+    end)
+end)() end
 
 ---------------------------------------------------------------------
 -- SIMPAN / PULIHKAN STATE (tahan disconnect): file T0R_state.json
@@ -3323,7 +3557,7 @@ local function stateSnapshot()
     return {
         v = 1, running = P.Running and true or false, phase = P.Phase, post = P.Post,
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
-        world = Refs.World and Refs.World.name or nil,
+        world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
         cfg = cfg, got = got, grid = P.Grid, drop = P.DropPoint, seed = P.SeedPoint, brk = P.BreakPoint, title = P.Title,
         stats = { P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed },
     }
@@ -3344,6 +3578,7 @@ function P.LoadState()
     end
     local ok, data = pcall(function() return HttpService:JSONDecode(readfile(STATE_FILE)) end)
     if not ok or type(data) ~= "table" then return false end
+    if P.RJ and P.RJ.last == "" and type(data.world) == "string" and data.world ~= "" then P.RJ.last = data.world end
     for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
         if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
     end
@@ -3642,6 +3877,10 @@ local Gui
 function P.Cleanup()
     pcall(P.ClearWings)
     P.Running = false
+    P.Reconnecting = false
+    for _, set in ipairs({ P.RJ and P.RJ.conns or {}, P.AFK and P.AFK.conns or {} }) do
+        for _, c in ipairs(set) do pcall(function() c:Disconnect() end) end
+    end
     releaseInput()
     Input.active = false
     unhookInput()
@@ -4141,6 +4380,42 @@ local function buildUI()
         rb.TextSize = 11
         paintResume()
     end
+    local rjLbl
+    do
+        local function toggleBtn(y, getOn, setOn, onText, offText)
+            local tb
+            local function paint()
+                local on = getOn()
+                tb.Text = on and onText or offText
+                tb.BackgroundColor3 = on and C.accent or C.off
+            end
+            tb = button(pO, "", 0, y, IW, 28, C.accent, function()
+                setOn(not getOn())
+                paint()
+            end)
+            tb.TextSize = 11
+            paint()
+        end
+        toggleBtn(122, function() return P.Config.AutoReconnect ~= false end, function(v) P.Config.AutoReconnect = v end,
+            "Auto Reconnect (terlempar / di luar world): ON", "Auto Reconnect (terlempar / di luar world): OFF")
+        toggleBtn(156, function() return P.Config.AntiAfk ~= false end, function(v) P.Config.AntiAfk = v end,
+            "Anti AFK / Anti Disconnect: ON", "Anti AFK / Anti Disconnect: OFF")
+        local wbox = new("TextBox", {
+            BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 190), Size = UDim2.fromOffset(IW, 28),
+            Text = tostring(P.Config.ReconnectWorld or ""), PlaceholderText = "World tujuan (kosong = world terakhir)",
+            PlaceholderColor3 = C.sub, ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 12,
+            TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
+        }, pO)
+        round(wbox, 8)
+        new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, wbox)
+        wbox.FocusLost:Connect(function()
+            local t = tostring(wbox.Text or ""):upper()
+            t = t:gsub("[^A-Z0-9]", "")
+            P.Config.ReconnectWorld = t
+            wbox.Text = t
+        end)
+        rjLbl = note(pO, "-", 224, 40)
+    end
     local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(IW, 42) }, pO)
     round(updCard, 8)
     local updLbl = new("TextLabel", {
@@ -4195,6 +4470,10 @@ local function buildUI()
             if not wingsFilled then fillWings() end
         elseif curTab == "Lain" then
             setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
+            if rjLbl and P.RJ then
+                setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World terakhir: %s | AFK ping: %d"):format(
+                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0))
+            end
         end
     end
 
@@ -4224,6 +4503,7 @@ if not ok or not res then
     warn("[T-0R] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
 else
     pcall(findTreeRefs)
+    if P.RJ then pcall(P.RJ.hook) end
     P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
     print(("[T-0R] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
         tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
