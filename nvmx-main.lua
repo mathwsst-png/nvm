@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.45"
+-- N4TH_VERSION = "1.5.46"
 --   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
@@ -49,7 +49,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.45"
+local N4TH_VERSION = "1.5.46"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -106,6 +106,7 @@ local P = {
         DropAt = 200,          -- blok hasil panen sebanyak ini -> pergi drop (maksimal inventori 200)
         CollectFirst = true,   -- panen selesai: ambil dulu drop hasil panen sebelum respawn
         CollectMaxSec = 180,   -- batas waktu mengambil drop per siklus
+        TileCap = 4000,        -- isi maksimal satu titik drop (20 tumpukan x 200)
         SeedDropAt = 200,      -- seed hasil break sebanyak ini -> pergi drop di titik seed
         RespawnBeforeDrop = true, -- blok penuh (200): respawn dulu, baru jalan ke titik drop (lebih cepat)
         RouteDrop = true,      -- blok penuh (200) saat ambil drop panen: respawn -> drop di titik drop -> lanjut ambil sisanya (ala Auto Route Drop main)
@@ -122,6 +123,9 @@ local P = {
 }
 G.N4TH_Plant = P
 G.N4TH_PlantGrid = P.Grid
+-- v1.5.46: banyak titik drop, block dan seed terpisah
+G.N4TH_BlockPts, G.N4TH_SeedPts = G.N4TH_BlockPts or {}, G.N4TH_SeedPts or {}
+P.BlockPts, P.SeedPts = G.N4TH_BlockPts, G.N4TH_SeedPts
 local function alive() return G.N4TH_Plant == P end
 
 local floor, abs, min, max = math.floor, math.abs, math.min, math.max
@@ -1665,9 +1669,17 @@ local function blockOfSeed(seed)
     return nil
 end
 
+function P.Pts(list)
+    local out = {}
+    for _, p in ipairs(list) do
+        if Refs.World and p.world == Refs.World.name then out[#out + 1] = p end
+    end
+    return out
+end
+
 local function dropPointOk()
-    local d = P.DropPoint
-    return d ~= nil and Refs.World ~= nil and d.world == Refs.World.name
+    P.DropPoint = P.Pts(P.BlockPts)[1]
+    return P.DropPoint ~= nil
 end
 
 -- blok yang sudah >= DropAt. Seed fokus dipilih -> hanya blok seed itu;
@@ -1850,23 +1862,25 @@ local function readMark(withFace)
     return x, y, face
 end
 
-local function markDropPoint()
+function P.AddPoint(list, name)
     local x, y, face = readMark(true)
     if not x then P.Status = tostring(y) return end
-    P.DropPoint = { x = x, y = y, face = face, world = Refs.World.name }
-    G.N4TH_PlantDrop = P.DropPoint
-    P.Status = ("Titik drop disimpan (%d,%d) hadap %s%s"):format(x, y, face > 0 and "kanan" or "kiri",
+    if #list >= 8 then P.Status = "Maksimal 8 titik" return end
+    for _, other in ipairs({ P.BlockPts, P.SeedPts }) do
+        for _, p in ipairs(P.Pts(other)) do
+            if abs((x + face) - (p.x + (p.face or 0))) < 2 and abs(y - p.y) < 2 then
+                P.Status = "Terlalu dekat dengan titik lain, geser minimal 2 tile"
+                return
+            end
+        end
+    end
+    list[#list + 1] = { x = x, y = y, face = face, world = Refs.World.name }
+    P.Status = ("Titik %s %d disimpan (%d,%d)%s"):format(name, #list, x, y,
         solidAt(x + face, y) and " | PERINGATAN: tile depan tertutup block" or "")
 end
 
-local function markSeedPoint()
-    local x, y, face = readMark(true)
-    if not x then P.Status = tostring(y) return end
-    P.SeedPoint = { x = x, y = y, face = face, world = Refs.World.name }
-    G.N4TH_PlantSeed = P.SeedPoint
-    P.Status = ("Titik seed disimpan (%d,%d) hadap %s%s"):format(x, y, face > 0 and "kanan" or "kiri",
-        solidAt(x + face, y) and " | PERINGATAN: tile depan tertutup block" or "")
-end
+local function markDropPoint() P.AddPoint(P.BlockPts, "block") end
+local function markSeedPoint() P.AddPoint(P.SeedPts, "seed") end
 
 local function markBreakPoint()
     local x, y = readMark(false)
@@ -2038,7 +2052,43 @@ end
 
 -- zona titik drop blok DAN titik drop seed: tidak pernah diambil collector biasa
 local function inDropZone(d)
-    return inZone(P.DropPoint, d) or inZone(P.SeedPoint, d)
+    for _, list in ipairs({ P.BlockPts, P.SeedPts }) do
+        for _, p in ipairs(list) do
+            if inZone(p, d) then return true end
+        end
+    end
+    return false
+end
+
+function P.InSeed(d)
+    for _, p in ipairs(P.SeedPts) do
+        if inZone(p, d) then return true end
+    end
+    return false
+end
+
+-- titik yang "memiliki" sebuah drop = titik terdekat (supaya titik berdekatan tidak terhitung dobel)
+function P.Owner(d)
+    local best, dist
+    for _, list in ipairs({ P.BlockPts, P.SeedPts }) do
+        for _, p in ipairs(list) do
+            if inZone(p, d) then
+                local v = abs(d.x - (p.x + 0.5 + (p.face or 0))) + abs(d.y - (p.y + 0.5))
+                if not dist or v < dist then best, dist = p, v end
+            end
+        end
+    end
+    return best
+end
+
+-- jumlah item yang sudah ada di satu titik
+function P.Stack(p)
+    local n = 0
+    for _, d in ipairs(Drops.list or {}) do
+        if type(d) == "table" and d.id ~= 112 and type(d.x) == "number" and type(d.y) == "number"
+            and (d.n or 0) > 0 and P.Owner(d) == p then n = n + d.n end
+    end
+    return n
 end
 
 -- drop yang memenuhi syarat dasar + filter(d). includeUnarmed = ikut hitung drop buangan sendiri
@@ -2274,40 +2324,49 @@ function doDrop(limitArg, point, itemsOverride)
         P[offKey] = os.clock() + 60
         return
     end
-    local d = point or P.DropPoint
-    local face = d.face
+    local pts = P.Pts(point and P.SeedPts or P.BlockPts)
+    local kind = point and "seed" or "block"
+    findDropList()
     P.Dropping = true -- collector radius berhenti selama proses drop
-    P.Status = ("%s: jalan ke titik drop (%d,%d)"):format(point and "Seed penuh" or "Blok penuh", d.x, d.y)
     MoveCond = live
     Input.active = true
-    -- jalan ke tile satu langkah di belakang titik drop, supaya masuk dari sisi yang benar
-    local tx, ty = d.x, d.y
-    if face and standable(d.x - face, d.y) then tx = d.x - face end
-    local ok = walkToTile(tx, ty, 60)
-    local why = (not ok) and "tidak bisa jalan ke titik drop" or nil
-    if ok and live() then
-        local aligned = false
-        for _ = 1, 3 do
-            aligned = alignDrop(d.x, d.y, face, live)
-            if aligned or not live() then break end
-            task.wait(0.2)
-        end
-        if live() and not aligned then ok, why = false, "posisi / arah hadap titik drop tidak pas (drop dibatalkan)" end
-    end
-    if ok and live() then
-        task.wait(0.3)
-        for _, it in ipairs(items) do
-            if not live() then break end
-            -- pastikan masih tepat di titik & arah yang sama sebelum tiap drop
-            if not dropAligned(d.x, d.y, face) and not alignDrop(d.x, d.y, face, live) then
-                ok, why = false, "bergeser dari titik drop (drop dibatalkan)"
-                break
+    local ok, why, at = true, nil, nil
+    for _, it in ipairs(items) do
+        for i, d in ipairs(pts) do
+            if not ok or not live() or invCount(it.id) <= 0 then break end
+            local room = (P.Config.TileCap or 4000) - P.Stack(d)
+            if room > 0 and os.clock() >= (d.fullUntil or 0) then
+                local face = d.face
+                if at ~= d or not dropAligned(d.x, d.y, face) then
+                    P.Status = ("Jalan ke titik %s %d (%d,%d)"):format(kind, i, d.x, d.y)
+                    local tx = d.x
+                    if face and standable(d.x - face, d.y) then tx = d.x - face end
+                    Input.active = true
+                    local arrived = walkToTile(tx, d.y, 60)
+                    local aligned = false
+                    for _ = 1, 3 do
+                        if not arrived or not live() then break end
+                        aligned = alignDrop(d.x, d.y, face, live)
+                        if aligned then break end
+                        task.wait(0.2)
+                    end
+                    if not aligned then
+                        ok, why = false, ("tidak bisa berdiri di titik %s %d"):format(kind, i)
+                        break
+                    end
+                    at = d
+                    task.wait(0.3)
+                end
+                Input.active = true
+                local got, err = dropItems(it.id, min(invCount(it.id), room), live, face ~= nil)
+                if point then P.SeedDropped = (P.SeedDropped or 0) + got else P.Dropped = P.Dropped + got end
+                if got > 0 then P.Status = ("Drop %s x%d di titik %s %d"):format(itemName(it.id), got, kind, i) end
+                if err then d.fullUntil = os.clock() + 300 end -- ditolak game: anggap penuh, pindah titik
+                task.wait(0.3)
             end
-            Input.active = true
-            local got, err = dropItems(it.id, invCount(it.id), live, face ~= nil)
-            if point then P.SeedDropped = (P.SeedDropped or 0) + got else P.Dropped = P.Dropped + got end
-            if got > 0 then P.Status = ("Drop %s x%d di titik drop"):format(itemName(it.id), got) end
-            if err then ok, why = false, err break end
+        end
+        if ok and live() and invCount(it.id) > 0 then
+            ok, why = false, ("semua titik %s penuh, tambah titik baru"):format(kind)
         end
     end
     releaseInput()
@@ -2326,8 +2385,8 @@ end
 -- lalu setelah fase break selesai seed itu diambil lagi untuk ditanam.
 ---------------------------------------------------------------------
 local function seedPointOk()
-    local d = P.SeedPoint
-    return d ~= nil and Refs.World ~= nil and d.world == Refs.World.name
+    P.SeedPoint = P.Pts(P.SeedPts)[1]
+    return P.SeedPoint ~= nil
 end
 
 -- seed yang relevan: seed fokus, atau seed yang pernah dipanen + seed dari blok yang sedang di-break
@@ -2387,7 +2446,7 @@ local function seedStockAt()
     local focus, n = P.Config.SeedId, 0
     for _, d in ipairs(Drops.list or {}) do
         if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
-            and inZone(P.SeedPoint, d) then
+            and P.InSeed(d) then
             local it = ItemDB[d.id]
             if type(it) == "table" and it.kind == "seed" and (not focus or d.id == focus) then n = n + d.n end
         end
@@ -2402,7 +2461,7 @@ local function fetchSeeds()
     P.Status = "Ambil seed dari titik seed..."
     local ok = collectLoop({
         filter = function(d)
-            if not inZone(P.SeedPoint, d) then return false end
+            if not P.InSeed(d) then return false end
             local it = ItemDB[d.id]
             return type(it) == "table" and it.kind == "seed" and (not focus or d.id == focus)
         end,
@@ -3207,6 +3266,10 @@ local function parkSeeds()
     if pickSeed() == nil then
         P.SeedParked = true
         P.Status = "Sisa seed disimpan di titik seed; menunggu panen"
+        if P.Config.BreakPhase and os.clock() >= (P.BreakStockOff or 0) and breakReady() and breakStockReady() then
+            P.Post = "BREAK"
+            P.Status = "Tempat tanam penuh: seed disimpan, lanjut break"
+        end
         return true
     end
     return false
@@ -3961,7 +4024,7 @@ local function stateSnapshot()
         v = 1, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
         world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
-        cfg = cfg, got = got, grid = P.Grid, drop = P.DropPoint, seed = P.SeedPoint, brk = P.BreakPoint, title = P.Title,
+        cfg = cfg, got = got, grid = P.Grid, blockPts = P.BlockPts, seedPts = P.SeedPts, brk = P.BreakPoint, title = P.Title,
         stats = { P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed },
     }
 end
@@ -3986,10 +4049,15 @@ function P.LoadState()
         if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
     end
     local function pt(x) return type(x) == "table" and type(x.x) == "number" and type(x.y) == "number" and x or nil end
-    P.DropPoint = P.DropPoint or pt(data.drop)
-    P.SeedPoint = P.SeedPoint or pt(data.seed)
+    for _, e in ipairs({ { P.BlockPts, data.blockPts, data.drop }, { P.SeedPts, data.seedPts, data.seed } }) do
+        if #e[1] == 0 then -- data lama (satu titik) ikut dipindahkan
+            for _, p in ipairs(type(e[2]) == "table" and e[2] or { e[3] }) do
+                if pt(p) then p.fullUntil = nil e[1][#e[1] + 1] = p end
+            end
+        end
+    end
     P.BreakPoint = P.BreakPoint or pt(data.brk)
-    G.N4TH_PlantDrop, G.N4TH_PlantSeed, G.N4TH_PlantBreak = P.DropPoint, P.SeedPoint, P.BreakPoint
+    G.N4TH_PlantBreak = P.BreakPoint
     if type(data.grid) == "table" and next(P.Grid) == nil then
         for k, v in pairs(data.grid) do P.Grid[k] = v end
     end
@@ -4353,7 +4421,9 @@ function P.ClearCache()
         table.clear(P.Got)
         table.clear(P.Grid)
         P.DropPoint, P.SeedPoint, P.BreakPoint = nil, nil, nil
-        G.N4TH_PlantDrop, G.N4TH_PlantSeed, G.N4TH_PlantBreak = nil, nil, nil
+        table.clear(P.BlockPts)
+        table.clear(P.SeedPts)
+        G.N4TH_PlantBreak = nil
         resetCaches()
         lastSaved = nil
         P.NoSave = wasNoSave
@@ -4642,18 +4712,26 @@ local function buildUI()
         return b
     end
     local dropBtn = pointRow(0, C.amber, markWith(markDropPoint, "Error tandai titik drop: "), function()
-        P.DropPoint, G.N4TH_PlantDrop = nil, nil
-        P.Status = "Titik drop dihapus"
+        table.remove(P.BlockPts)
+        P.Status = "Titik block terakhir dihapus"
     end)
     local seedPtBtn = pointRow(48, C.lime, markWith(markSeedPoint, "Error tandai titik seed: "), function()
-        P.SeedPoint, G.N4TH_PlantSeed = nil, nil
-        P.Status = "Titik seed dihapus"
+        table.remove(P.SeedPts)
+        P.Status = "Titik seed terakhir dihapus"
     end)
     local breakBtn = pointRow(96, C.teal, markWith(markBreakPoint, "Error tandai posisi break: "), function()
         P.BreakPoint, G.N4TH_PlantBreak = nil, nil
         P.Status = "Posisi break dihapus"
     end)
-    note(pT, "Berdiri di posisi yang diinginkan lalu ketuk tombolnya. Tombol X (atau klik kanan) menghapus titik.", 146, 40)
+    local capBtn
+    capBtn = button(pT, "", 0, 142, IW, 24, C.card2, function()
+        P.Config.TileCap = (P.Config.TileCap or 4000) % 5000 + 1000
+        for _, p in ipairs(P.BlockPts) do p.fullUntil = nil end
+        for _, p in ipairs(P.SeedPts) do p.fullUntil = nil end
+    end)
+    capBtn.TextSize = 11
+    local ptsLbl = label(pT, "-", 0, 170, IW, 92, 10, C.sub)
+    ptsLbl.TextWrapped, ptsLbl.TextTruncate, ptsLbl.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
 
     ---------------------------------------------------------------
     -- TAB BREAK (fase break + grid tile 5x5)
@@ -4990,8 +5068,17 @@ local function buildUI()
                 tostring(P.Post or P.Phase), P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected,
                 P.CollectFail or 0, P.CollectInfo or "", P.AreaInfo or ""))
         elseif curTab == "Titik" then
-            setText(dropBtn, dropPointOk() and ("Titik drop (%d,%d) hadap %s\nketuk: ganti"):format(P.DropPoint.x, P.DropPoint.y, faceText(P.DropPoint)) or "Set titik drop\n(posisi + arah hadap)")
-            setText(seedPtBtn, seedPointOk() and ("Titik drop SEED (%d,%d) hadap %s\nketuk: ganti"):format(P.SeedPoint.x, P.SeedPoint.y, faceText(P.SeedPoint)) or "Set titik drop SEED\n(posisi + arah hadap)")
+            setText(dropBtn, ("+ Tambah titik BLOCK (%d terpasang)\nX: hapus yang terakhir"):format(#P.Pts(P.BlockPts)))
+            setText(seedPtBtn, ("+ Tambah titik SEED (%d terpasang)\nX: hapus yang terakhir"):format(#P.Pts(P.SeedPts)))
+            setText(capBtn, ("Maks per titik: %d (ketuk: ubah)"):format(P.Config.TileCap or 4000))
+            findDropList()
+            local rows = {}
+            for _, e in ipairs({ { "Block", P.BlockPts }, { "Seed", P.SeedPts } }) do
+                for n, p in ipairs(P.Pts(e[2])) do
+                    rows[#rows + 1] = ("%s %d (%d,%d): %d"):format(e[1], n, p.x, p.y, P.Stack(p))
+                end
+            end
+            setText(ptsLbl, #rows > 0 and table.concat(rows, "  |  ") or "Berdiri di tempat drop, hadap ke arahnya, lalu ketuk Tambah.")
             setText(breakBtn, (type(P.BreakPoint) == "table") and ("Posisi break (%d,%d)\nketuk: ganti"):format(P.BreakPoint.x, P.BreakPoint.y) or "Set posisi break\n(posisi ini)")
         elseif curTab == "Break" then
             local gridN = 0
