@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.47"
+-- N4TH_VERSION = "1.5.48"
 --   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
@@ -49,7 +49,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.47"
+local N4TH_VERSION = "1.5.48"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -4030,7 +4030,7 @@ local function stateSnapshot()
     local got = {}
     for sid in pairs(P.Got) do got[#got + 1] = sid end
     return {
-        v = 1, userStop = P.UserStop == true, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
+        v = 2, userStop = P.UserStop == true, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
         world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
         cfg = cfg, got = got, grid = P.Grid, blockPts = P.BlockPts, seedPts = P.SeedPts, brk = P.BreakPoint, title = P.Title,
@@ -4083,8 +4083,10 @@ function P.LoadState()
         P.HasState = true
     end
     P.UserStop = data.userStop == true
-    -- v1.5.47: lanjut otomatis kecuali kamu sendiri yang menekan STOP
-    return data.running == true or (data.hasState == true and not P.UserStop)
+    -- v1.5.48: simpanan versi lama: saklar lanjut otomatis dinyalakan sekali lagi
+    if (tonumber(data.v) or 1) < 2 then P.Config.AutoResume = true end
+    -- satu-satunya penentu adalah saklar "Lanjut otomatis setelah rejoin"
+    return P.HasState == true
 end
 
 task.spawn(function()
@@ -5140,8 +5142,11 @@ function P.Boot()
         tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
     local wasRunning = false
     local okL, r = pcall(P.LoadState)
-    if okL then wasRunning = r end
+    if okL then wasRunning = r else P.Status = "Gagal baca simpanan: " .. tostring(r):sub(1, 100) end
     P.StateLoaded = true
+    if P.HasState and P.Config.AutoResume == false then
+        P.Status = "Lanjut otomatis OFF (nyalakan di tab Lain)"
+    end
     if P.Config.AutoStart then
         P.Start()
     elseif wasRunning and P.Config.AutoResume ~= false and P.HasState then
