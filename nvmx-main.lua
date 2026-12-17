@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.38"
+-- N4TH_VERSION = "1.5.41"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -39,16 +39,30 @@
 --   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
 --   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
 --   * v1.5.37: script yang jalan ulang di layar pilih world tidak berhenti di "Data belum lengkap": world terakhir dibaca dari state, langsung masuk, lalu data game dicari ulang & kerja dilanjutkan
+--   * v1.5.41: tidak ada lagi UI ganda (salinan yang sudah dibersihkan salinan lain berhenti sebelum membuat UI); penjaga jalan ganda diperpanjang jadi 40 dtk; layar pilih world tanpa teks (huruf gambar) dikenali dari kolom ketiknya
+--   * v1.5.40: layar pilih world dikenali lebih longgar (teks "World Name" di placeholder kolom ikut dicek); pesan gagal masuk lebih jelas + daftar kolom/tombol yang terlihat di layar saat lobby tidak terbaca
+--   * v1.5.39: penjaga jalan ganda (Auto Execute + queue_on_teleport tidak saling menghancurkan); unduhan salinan lokal T0R_main.lua ditunda 20 dtk supaya tidak bersaing dengan start-up
 --   * v1.5.38: jalan ulang lebih kuat (coba ulang unduh 6x, cadangan salinan lokal T0R_main.lua, catatan T0R_boot.log tampil di tab Lain)
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.38"
+local N4TH_VERSION = "1.5.41"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
+-- v1.5.39: kalau salinan lain baru mulai < 15 dtk lalu dan belum selesai boot (Auto Execute + queue_on_teleport
+-- jalan bersamaan), salinan ini dilewati; kalau tidak, yang lama dibersihkan lalu mulai ulang seperti biasa.
+do
+    local prev = G.N4TH_Plant
+    if type(prev) == "table" and not prev.Booted and type(prev.StartedAt) == "number"
+        and os.clock() - prev.StartedAt < 40 then
+        warn("[T-0R] salinan lain masih memuat; salinan ini dilewati")
+        return
+    end
+end
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
 local P = {
     Version = N4TH_VERSION,
+    StartedAt = os.clock(),
     UpdateStatus = "Siap",
     Running = false,
     Planted = 0,
@@ -127,6 +141,8 @@ do
     end
     task.wait(0.5)
 end
+-- v1.5.41: salinan ini sudah digantikan/dibersihkan salinan lain selama menunggu -> berhenti, jangan bikin UI kedua
+if not alive() then return end
 
 ---------------------------------------------------------------------
 -- CARI DATA & FUNGSI GAME (getgc)
@@ -3359,22 +3375,88 @@ do (function()
         end
         return true
     end
+    local function isOwn(d) -- bagian dari UI script ini sendiri: jangan dianggap layar pilih world
+        local o = d
+        while o and o ~= game do
+            if o.Name == "T0RPlant" then return true end
+            o = o.Parent
+        end
+        return false
+    end
+    local function labelText(d)
+        if d:IsA("TextLabel") or d:IsA("TextButton") then return d.Text end
+        if d:IsA("TextBox") then return tostring(d.PlaceholderText or "") .. " " .. tostring(d.Text or "") end
+        return nil
+    end
+    -- ringkasan kolom & tombol yang tampil (untuk diagnosa kalau layar pilih world tidak terbaca)
+    local function lobbyDiag()
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if not pg then return "PlayerGui kosong" end
+        local boxes, btns = {}, {}
+        for _, d in ipairs(pg:GetDescendants()) do
+            if not isOwn(d) then
+                if d:IsA("TextBox") and #boxes < 3 and guiShown(d) then
+                    boxes[#boxes + 1] = (d.Name .. "/" .. tostring(d.PlaceholderText or "")):sub(1, 28)
+                elseif d:IsA("TextButton") and #btns < 4 and guiShown(d) then
+                    local t = tostring(d.Text or "")
+                    if t ~= "" then btns[#btns + 1] = t:sub(1, 14) end
+                end
+            end
+        end
+        return ("kolom=[%s] tombol=[%s]"):format(table.concat(boxes, ","), table.concat(btns, ","))
+    end
     local lobbyCache
     local function findLobby()
         local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
         if not pg then return nil end
-        if lobbyCache and lobbyCache.box.Parent and guiShown(lobbyCache.box) then return lobbyCache end
+        if lobbyCache and lobbyCache.box.Parent and guiShown(lobbyCache.box)
+            and not (lobbyCache.fallback and inWorldName() ~= "") then return lobbyCache end
         lobbyCache = nil
         local lbl
         local all = pg:GetDescendants()
         for _, d in ipairs(all) do
-            if (d:IsA("TextLabel") or d:IsA("TextButton")) and type(d.Text) == "string"
-                and d.Text:lower():find("world name", 1, true) and guiShown(d) then lbl = d break end
+            local t = labelText(d)
+            if type(t) == "string" and t:lower():find("world name", 1, true) and guiShown(d) and not isOwn(d) then lbl = d break end
         end
         if not lbl then -- cadangan: cari tombol "Enter World" yang tampil
             for _, d in ipairs(all) do
-                if (d:IsA("TextLabel") or d:IsA("TextButton")) and type(d.Text) == "string"
-                    and d.Text:lower():find("enter world", 1, true) and guiShown(d) then lbl = d break end
+                local t = labelText(d)
+                if type(t) == "string" and t:lower():find("enter world", 1, true) and guiShown(d) and not isOwn(d) then lbl = d break end
+            end
+        end
+        if not lbl and inWorldName() == "" then
+            -- v1.5.41: teks layar pilih world bisa berupa huruf gambar (tidak terbaca). Cadangan: satu-satunya kolom ketik
+            -- yang tampil di luar world (bukan UI script ini, bukan kolom chat) dianggap kolom "World Name".
+            for _, d in ipairs(all) do
+                if d:IsA("TextBox") and guiShown(d) and not isOwn(d) then
+                    local chat = tostring(d.PlaceholderText or ""):lower():find("message", 1, true) ~= nil
+                    local o = d
+                    while o and o ~= pg and not chat do
+                        local ln = o.Name:lower()
+                        if ln:find("chat", 1, true) or ln:find("message", 1, true) then chat = true end
+                        o = o.Parent
+                    end
+                    if not chat then
+                        local fb
+                        local root = d.Parent
+                        for _ = 1, 3 do
+                            if not root then break end
+                            for _, b in ipairs(root:GetDescendants()) do
+                                if (b:IsA("TextButton") or b:IsA("ImageButton")) and guiShown(b) then
+                                    local t = b:IsA("TextButton") and b.Text or ""
+                                    for _, c in ipairs(b:GetDescendants()) do
+                                        if c:IsA("TextLabel") then t = t .. " " .. c.Text end
+                                    end
+                                    if t:lower():find("enter", 1, true) then fb = b break end
+                                end
+                            end
+                            if fb then break end
+                            root = root.Parent
+                        end
+                        lobbyCache = { box = d, btn = fb, fallback = true }
+                        return lobbyCache
+                    end
+                end
             end
         end
         if not lbl then return nil end
@@ -3440,7 +3522,8 @@ do (function()
     -- masuk world lewat menu game (sama seperti ketik nama world lalu Enter), port enterWorld n4th-main
     local function enterViaMenu(name)
         local w = Refs.World
-        if not w or name == "" then return false, "nama world tidak diketahui" end
+        if name == "" then return false, "nama world tidak diketahui" end
+        if not w then return false, "data game belum terbaca (belum di dalam world)" end
         local oldFg = rawget(w, "fg")
         local done = false
         for _, m in ipairs({ Refs.GMenu or false, Refs.Menu or false }) do
@@ -3477,7 +3560,9 @@ do (function()
         end
         local ok2, err2, hop2 = enterViaMenu(name)
         if ok2 then return true end
-        if not findLobby() then return false, tostring(err2 or err1), hop2 end
+        if not findLobby() then
+            return false, tostring(err2 or err1) .. " | lobby tidak terbaca: " .. lobbyDiag(), hop2
+        end
         local ok3, err3 = enterViaGui(name)
         if ok3 then return true end
         return false, tostring(err3 or err2 or err1)
@@ -3674,6 +3759,8 @@ if not ok then log("error: " .. tostring(err):sub(1, 80)) end
 ]==]):format(UPDATE_URL)
             -- salinan lokal sebagai cadangan kalau unduhan gagal
             task.spawn(function()
+                task.wait(20) -- tunda: jangan bersaing dengan start-up
+                if not alive() then return end
                 local okH, body = pcall(function() return game:HttpGet(UPDATE_URL) end)
                 if okH and type(body) == "string" and #body > 1000 and type(writefile) == "function" then
                     pcall(writefile, "T0R_main.lua", body)
@@ -4675,6 +4762,7 @@ end
 ---------------------------------------------------------------------
 -- INIT
 ---------------------------------------------------------------------
+if not alive() then return end
 P.Status = "Mencari data game..."
 buildUI()
 
