@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.36"
+-- N4TH_VERSION = "1.5.37"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -38,10 +38,11 @@
 --   * v1.5.33: AUTO RECONNECT dirombak (terlempar dari world / di luar world -> langsung masuk lagi tanpa batas percobaan, script tetap jalan & lanjut dari tahap terakhir) + ANTI AFK / ANTI DISCONNECT
 --   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
 --   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
+--   * v1.5.37: script yang jalan ulang di layar pilih world tidak berhenti di "Data belum lengkap": world terakhir dibaca dari state, langsung masuk, lalu data game dicari ulang & kerja dilanjutkan
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.36"
+local N4TH_VERSION = "1.5.37"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -4636,16 +4637,11 @@ end
 ---------------------------------------------------------------------
 P.Status = "Mencari data game..."
 buildUI()
-local ok, res = pcall(scanGame)
-if not ok or not res then
-    local missing = {}
-    for _, k in ipairs({ "World", "Inv", "State", "Menu", "Hud", "SetTile", "Net" }) do
-        if not Refs[k] then missing[#missing + 1] = k end
-    end
-    if next(ItemDB) == nil then missing[#missing + 1] = "ItemDB" end
-    P.Status = "Data belum lengkap: " .. table.concat(missing, ", ")
-    warn("[T-0R] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
-else
+
+-- setelah data game terbaca (langsung, atau setelah masuk world dari layar pilih world)
+function P.Boot()
+    if P.Booted then return end
+    P.Booted = true
     pcall(findTreeRefs)
     if P.RJ then pcall(P.RJ.hook) end
     P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
@@ -4662,4 +4658,37 @@ else
         P.Status = "Lanjut otomatis dari tahap terakhir sebelum disconnect..."
         task.delay(2, function() if alive() and not P.Running then P.Start() end end)
     end
+end
+
+local ok, res = pcall(scanGame)
+if not ok or not res then
+    local missing = {}
+    for _, k in ipairs({ "World", "Inv", "State", "Menu", "Hud", "SetTile", "Net" }) do
+        if not Refs[k] then missing[#missing + 1] = k end
+    end
+    if next(ItemDB) == nil then missing[#missing + 1] = "ItemDB" end
+    P.Status = "Data belum lengkap: " .. table.concat(missing, ", ") .. " (mungkin di layar pilih world; mencoba masuk lagi)"
+    warn("[T-0R] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
+    -- ambil world terakhir dari state supaya reconnect tahu tujuannya, lalu cari data game terus sampai ketemu
+    pcall(function()
+        if P.RJ and P.RJ.last == "" and type(readfile) == "function" then
+            local d = HttpService:JSONDecode(readfile(STATE_FILE))
+            if type(d) == "table" and type(d.world) == "string" then P.RJ.last = d.world end
+        end
+    end)
+    task.spawn(function()
+        while alive() and not P.Booted do
+            task.wait(2)
+            if P.RJ and P.RJ.busy then continue end
+            local o2, r2 = pcall(scanGame)
+            if o2 and r2 then
+                task.wait(1)
+                P.Boot()
+            elseif P.RJ and P.RJ.last ~= "" then
+                P.Status = "Menunggu masuk world " .. P.RJ.last .. "..."
+            end
+        end
+    end)
+else
+    P.Boot()
 end
