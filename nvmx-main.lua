@@ -1,5 +1,6 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.43"
+-- N4TH_VERSION = "1.5.44"
+--   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -48,7 +49,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.43"
+local N4TH_VERSION = "1.5.44"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -1544,7 +1545,7 @@ local function plantStep(s, id)
     if not rowY then
         P.Status = "Tidak ada tempat tanam yang terjangkau di world"
         task.wait(1)
-        return
+        return "full" -- v1.5.44: step() menyimpan sisa seed di titik seed
     end
     if not hookInput() then
         P.Status = "WorldMenu.isDown tidak ketemu: tidak bisa berjalan"
@@ -3131,6 +3132,41 @@ local function dropStockId()
     return nil
 end
 
+-- v1.5.44: ada blok hasil panen yang masih tergeletak di titik drop? (mode Auto: seed-nya didaftarkan ke P.Got)
+local function breakStockReady()
+    local stock = dropStockId()
+    if not stock then return false end
+    if not P.Config.SeedId then
+        local it = ItemDB[stock + 1]
+        if type(it) == "table" and it.kind == "seed" and blockOfSeed(stock + 1) == stock then
+            P.Got[stock + 1] = true
+        end
+    end
+    return true
+end
+
+-- v1.5.44: tempat tanam sudah penuh tapi seed masih tersisa -> jalan ke titik seed lalu drop semua sisa seed.
+-- true kalau seed di inventori sudah habis ter-drop.
+local function parkSeeds()
+    if not seedPointOk() or os.clock() < (P.SeedOffUntil or 0) then return false end
+    local ids = P.Config.SeedId and { P.Config.SeedId } or P.seedList()
+    local items = {}
+    for _, sid in ipairs(ids) do
+        local n = invCount(sid)
+        if n > 0 then items[#items + 1] = { id = sid, n = n } end
+    end
+    if #items == 0 then return false end
+    P.Status = "Tempat tanam penuh: simpan sisa seed di titik seed"
+    doDrop(nil, P.SeedPoint, items)
+    if not live() then return false end
+    if pickSeed() == nil then
+        P.SeedParked = true
+        P.Status = "Sisa seed disimpan di titik seed; menunggu panen"
+        return true
+    end
+    return false
+end
+
 local function step()
     local w = Refs.World
     local s = playerState()
@@ -3194,10 +3230,13 @@ local function step()
         if P.Post == "BREAK" then
             breakPhase()
             if not live() then return end -- dihentikan: Post tetap BREAK, LANJUT meneruskan fase break
+            -- stok masih ada tapi break berhenti (grid tidak bisa dipakai dll): jangan balik break terus-menerus
+            if dropStockId() then P.BreakStockOff = os.clock() + 120 end
             if seedPointOk() and os.clock() >= (P.SeedFetchOffUntil or 0) and seedStockAt() > 0 then
                 fetchSeeds() -- seed hasil break diambil lagi dari titik seed untuk ditanam
                 if not live() then return end
             end
+            P.SeedParked = false
             P.Post = nil
             if live() then
                 if waitSeedsAfterRespawn() then
@@ -3212,12 +3251,28 @@ local function step()
         end
     end
 
+    -- v1.5.44: masih ada blok di titik drop -> lanjutkan break dulu, jangan tanam
+    if P.Phase == "PLANT" and P.Config.BreakPhase and s.grounded and os.clock() >= (P.BreakStockOff or 0)
+        and breakReady() and breakStockReady() then
+        P.Post = "BREAK"
+        P.Status = "Masih ada blok di titik drop: lanjut break dulu, belum tanam"
+        return
+    end
+
     local id = pickSeed()
     if P.Phase == "PLANT" then
         if id then
             emptyDone = false
             if not s.grounded then task.wait(0.05) return end
-            plantStep(s, id)
+            local r = plantStep(s, id)
+            -- v1.5.44: semua tempat tanam penuh & seed masih sisa -> simpan di titik seed
+            if r == "full" and live() then parkSeeds() end
+            return
+        end
+        -- v1.5.44: sisa seed baru saja disimpan di titik seed: jangan diambil lagi, tunggu panen
+        if P.SeedParked then
+            P.Phase = "HARVEST"
+            if not Refs.Trees then findTreeRefs() end
             return
         end
         -- Seed habis: kalau ada stok di titik seed, ambil dulu (lanjut tanam)
@@ -3278,6 +3333,10 @@ local function step()
                 Snap = nil
                 resetCaches()
                 P.Post = P.Config.BreakPhase and "DROP" or nil
+                if not P.Post and P.SeedParked and seedPointOk() and seedStockAt() > 0 then
+                    fetchSeeds() -- fase break mati: seed yang disimpan diambil lagi untuk ditanam
+                end
+                P.SeedParked = false
                 if P.Post then
                     -- langsung jalan ke titik drop; ada / tidaknya seed ditentukan setelah fase break
                     P.Status = "Respawn selesai: jalan ke titik drop"
@@ -3313,6 +3372,7 @@ function P.Start(fresh)
     if fresh or not P.HasState then
         -- dari awal: semua tahap & catatan direset
         P.Phase, P.Post = "PLANT", nil
+        P.SeedParked, P.BreakStockOff = false, 0
         Snap, P.CollectDone, emptyDone = nil, false, false
         P.HarvestMark = P.Harvested
         P.DropOffUntil = 0
