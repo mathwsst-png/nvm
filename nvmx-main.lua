@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.44"
+-- N4TH_VERSION = "1.5.45"
 --   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
@@ -49,7 +49,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.44"
+local N4TH_VERSION = "1.5.45"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -2102,6 +2102,16 @@ local function collectLoop(opts)
         else
             findDropList()
             local fresh = matchDrops(opts.filter, now, false)
+            -- v1.5.45: item yang inventorinya penuh tidak didatangi (dulu: bolak-balik terus)
+            if Refs.Inv then
+                for i = #fresh, 1, -1 do
+                    local id = fresh[i].id
+                    if id ~= 112 then
+                        local okr, room = pcall(function() return Refs.Inv:room(id) end)
+                        if okr and type(room) == "number" and room <= 0 then table.remove(fresh, i) end
+                    end
+                end
+            end
             if #fresh == 0 then
                 if opts.waitPending and (not pendingSince or now - pendingSince < 6)
                     and #matchDrops(opts.filter, now, true) > 0 then
@@ -2218,7 +2228,7 @@ local function collectHarvest()
     local cycles, tStart = 0, os.clock()
     while live() do
         local ok, result = collectLoop({
-            filter = freshFilter(blocks), full = function() return blockFull(blocks) end,
+            filter = freshFilter(blocks), full = function() return blockFull(blocks) or P.SeedFull() end,
             maxSec = P.Config.CollectMaxSec or 180, label = "Ambil drop hasil panen",
         })
         if not ok then P.Status = tostring(result) .. "; ambil drop dilewati" return false end
@@ -2227,6 +2237,14 @@ local function collectHarvest()
             return true
         end
         if result ~= "penuh" then return true end -- waktu habis
+        -- v1.5.45: seed penuh -> drop di titik seed, lalu lanjut ambil
+        if P.SeedFull() then
+            cycles = cycles + 1
+            if cycles > 40 then return true end
+            P.DropSeeds()
+            if not live() then return true end
+            if not blockFull(blocks) then continue end
+        end
         -- blok penuh: masih ada drop panen yang tertinggal di world?
         local canRoute = P.Config.RouteDrop ~= false and dropPointOk() and os.clock() >= (P.DropOffUntil or 0)
         local remaining = #matchDrops(freshFilter(blocks), os.clock(), true)
@@ -2334,6 +2352,33 @@ local function seedDropList(limit, blockId)
         if n >= limit then out[#out + 1] = { id = sid, n = n } end
     end
     return out
+end
+
+-- v1.5.45: mode HARVEST, seed sudah penuh -> harus di-drop ke titik seed (dipasang di P: batas 200 local)
+function P.SeedOverList()
+    local limit = P.Config.SeedDropAt or 200
+    local out = seedDropList(limit)
+    if not P.Config.SeedId and #out == 0 then -- Auto: belum ada catatan panen, cek seed di inventori
+        for _, sid in ipairs(P.seedList()) do
+            local n = invCount(sid)
+            if n >= limit then out[#out + 1] = { id = sid, n = n } end
+        end
+    end
+    return out
+end
+
+function P.SeedFull()
+    if P.Phase ~= "HARVEST" or P.Post or not seedPointOk() or os.clock() < (P.SeedOffUntil or 0) then return false end
+    if os.clock() - (P.SeedCheckAt or 0) >= 0.3 then
+        P.SeedCheckAt, P.SeedCached = os.clock(), #P.SeedOverList() > 0
+    end
+    return P.SeedCached
+end
+
+function P.DropSeeds()
+    doDrop(nil, P.SeedPoint, P.SeedOverList())
+    P.SeedCheckAt = 0
+    P.SeedParked = true -- diambil lagi setelah siklus panen selesai
 end
 
 -- jumlah seed (relevan) yang tergeletak di titik seed
@@ -2582,7 +2627,7 @@ local function harvestStep(s)
     end)
 
     -- berhenti kalau blok hasil panen sudah penuh (step() yang membawa ke titik drop)
-    local function cond() return live() and not dropDue() end
+    local function cond() return live() and not dropDue() and not P.SeedFull() end
     local function pendingInReach(cur)
         local n = 0
         for _, t in ipairs(list) do
@@ -3217,6 +3262,13 @@ local function step()
         P.Status = "Blok penuh tapi titik drop belum diatur (tekan Set titik drop)"
     end
 
+    -- v1.5.45: seed penuh saat panen -> drop di titik seed, lalu lanjut panen
+    if P.SeedFull() then
+        if not s.grounded then task.wait(0.05) return end
+        P.DropSeeds()
+        return
+    end
+
     -- pasca panen: drop SEMUA blok hasil panen ke titik drop, lalu fase break (stok diambil lagi dari titik drop)
     if P.Post then
         if not s.grounded then task.wait(0.05) return end
@@ -3385,7 +3437,7 @@ function P.Start(fresh)
         P.Status = "Lanjut: " .. tostring(P.Post or P.Phase)
     end
     P.HasState = true
-    P.Running = true
+    P.Running, P.WantRun = true, false
     P.Dropping = false
     startAutoCollector()
     P.LoopActive = true
@@ -3414,7 +3466,7 @@ function P.Restart() -- Stop (kalau jalan) lalu mulai dari awal
     P.Start(true)
 end
 
-function P.Stop() P.Running = false end
+function P.Stop() P.Running, P.WantRun = false, false end
 
 ---------------------------------------------------------------------
 -- AUTO RECONNECT (dirombak v1.5.33) + ANTI AFK / ANTI DISCONNECT
@@ -3906,7 +3958,7 @@ local function stateSnapshot()
     local got = {}
     for sid in pairs(P.Got) do got[#got + 1] = sid end
     return {
-        v = 1, running = P.Running and true or false, phase = P.Phase, post = P.Post,
+        v = 1, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
         world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
         cfg = cfg, got = got, grid = P.Grid, drop = P.DropPoint, seed = P.SeedPoint, brk = P.BreakPoint, title = P.Title,
@@ -4996,7 +5048,16 @@ function P.Boot()
         P.Start()
     elseif wasRunning and P.Config.AutoResume ~= false and P.HasState then
         P.Status = "Lanjut otomatis dari tahap terakhir sebelum disconnect..."
-        task.delay(2, function() if alive() and not P.Running then P.Start() end end)
+        -- v1.5.45: niat "sedang berjalan" tetap tersimpan, dan Start dicoba terus sampai world & karakter siap
+        P.WantRun = true
+        task.spawn(function()
+            task.wait(2)
+            while alive() and P.WantRun and not P.Running do
+                local st = playerState()
+                if Refs.World and st and not st.dead and not (P.RJ and P.RJ.busy) then P.Start() end
+                task.wait(1)
+            end
+        end)
     end
 end
 
