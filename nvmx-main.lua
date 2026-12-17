@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.37"
+-- N4TH_VERSION = "1.5.38"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -39,10 +39,11 @@
 --   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
 --   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
 --   * v1.5.37: script yang jalan ulang di layar pilih world tidak berhenti di "Data belum lengkap": world terakhir dibaca dari state, langsung masuk, lalu data game dicari ulang & kerja dilanjutkan
+--   * v1.5.38: jalan ulang lebih kuat (coba ulang unduh 6x, cadangan salinan lokal T0R_main.lua, catatan T0R_boot.log tampil di tab Lain)
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.37"
+local N4TH_VERSION = "1.5.38"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3635,10 +3636,49 @@ do (function()
         local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
             or (getgenv and getgenv().queue_on_teleport)
         RJ.relaunch = "tidak didukung executor"
+        RJ.bootlog = ""
+        pcall(function()
+            if type(readfile) == "function" and type(isfile) == "function" and isfile("T0R_boot.log") then
+                local lines = tostring(readfile("T0R_boot.log")):split("\n")
+                RJ.bootlog = lines[#lines] or ""
+            end
+        end)
         if type(q) == "function" and not RJ.queued then
-            local code = 'repeat task.wait() until game:IsLoaded() task.wait(2) '
-                .. 'local ok, s = pcall(function() return game:HttpGet("' .. UPDATE_URL .. '") end) '
-                .. 'if ok and type(s) == "string" and #s > 1000 then local f = (loadstring or load)(s) if f then f() end end'
+            local code = ([==[
+local URL = "%s"
+local L = {}
+local function log(m)
+    L[#L + 1] = os.date("%%H:%%M:%%S") .. " " .. tostring(m)
+    pcall(writefile, "T0R_boot.log", table.concat(L, "\n"))
+end
+repeat task.wait() until game:IsLoaded()
+log("antrian jalan, menunggu 2 dtk")
+task.wait(2)
+local src
+for i = 1, 6 do
+    local ok, r = pcall(function() return game:HttpGet(URL .. "?t=" .. tostring(os.time())) end)
+    if ok and type(r) == "string" and #r > 1000 then src = r break end
+    log("unduh gagal #" .. i .. ": " .. tostring(r):sub(1, 60))
+    task.wait(2)
+end
+if not src and type(isfile) == "function" and isfile("T0R_main.lua") then
+    local ok, r = pcall(readfile, "T0R_main.lua")
+    if ok and type(r) == "string" and #r > 1000 then src = r log("pakai salinan lokal") end
+end
+if not src then log("tidak ada sumber script") return end
+local f, e = (loadstring or load)(src)
+if not f then log("compile gagal: " .. tostring(e):sub(1, 80)) return end
+log("menjalankan script")
+local ok, err = pcall(f)
+if not ok then log("error: " .. tostring(err):sub(1, 80)) end
+]==]):format(UPDATE_URL)
+            -- salinan lokal sebagai cadangan kalau unduhan gagal
+            task.spawn(function()
+                local okH, body = pcall(function() return game:HttpGet(UPDATE_URL) end)
+                if okH and type(body) == "string" and #body > 1000 and type(writefile) == "function" then
+                    pcall(writefile, "T0R_main.lua", body)
+                end
+            end)
             if pcall(q, code) then
                 RJ.queued = true
                 RJ.relaunch = "aktif (jalan ulang otomatis setelah pindah place)"
@@ -4617,7 +4657,7 @@ local function buildUI()
             setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
             if rjLbl and P.RJ then
                 setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s\n%s"):format(
-                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch), tostring(P.RJ.dbg or "")))
+                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch) .. " | log: " .. tostring(P.RJ.bootlog or ""), tostring(P.RJ.dbg or "")))
             end
         end
     end
