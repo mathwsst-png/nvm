@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.42"
+-- N4TH_VERSION = "1.5.43"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -39,6 +39,7 @@
 --   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
 --   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
 --   * v1.5.37: script yang jalan ulang di layar pilih world tidak berhenti di "Data belum lengkap": world terakhir dibaca dari state, langsung masuk, lalu data game dicari ulang & kerja dilanjutkan
+--   * v1.5.43: tombol X (header, ketuk dua kali) menutup SELURUH script sampai Roblox ditutup; tab Lain: tombol REFRESH (muat ulang data game) dan HAPUS CACHE (hapus T0R_state.json / T0R_main.lua / T0R_boot.log + reset titik, grid, progres)
 --   * v1.5.42: start-up lebih cepat setelah keluar dari world (tunggu GameReady maks 8 dtk kalau state tersimpan punya world, tadinya 30 dtk di layar pilih world); tab Lain menampilkan waktu tiap tahap start-up (tunggu game / UI / data siap)
 --   * v1.5.41: tidak ada lagi UI ganda (salinan yang sudah dibersihkan salinan lain berhenti sebelum membuat UI); penjaga jalan ganda diperpanjang jadi 40 dtk; layar pilih world tanpa teks (huruf gambar) dikenali dari kolom ketiknya
 --   * v1.5.40: layar pilih world dikenali lebih longgar (teks "World Name" di placeholder kolom ikut dicek); pesan gagal masuk lebih jelas + daftar kolom/tombol yang terlihat di layar saat lobby tidak terbaca
@@ -47,8 +48,13 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.42"
+local N4TH_VERSION = "1.5.43"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
+-- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
+if G.N4TH_Closed then
+    warn("[T-0R] script sedang DITUTUP (tombol X). Untuk membuka lagi: tutup & buka ulang Roblox, atau jalankan getgenv().N4TH_Closed = nil lalu execute lagi.")
+    return
+end
 -- v1.5.39: kalau salinan lain baru mulai < 15 dtk lalu dan belum selesai boot (Auto Execute + queue_on_teleport
 -- jalan bersamaan), salinan ini dilewati; kalau tidak, yang lama dibersihkan lalu mulai ulang seperti biasa.
 do
@@ -3592,6 +3598,7 @@ do (function()
         pcall(findDropList)
         return ok
     end
+    RJ.rescan = rescanRefs
 
     -- karakter hidup, berpijak, dan world sudah bernama
     local function waitReady(maxSec)
@@ -4175,6 +4182,86 @@ function P.Cleanup()
     if Gui then pcall(function() Gui:Destroy() end) end
 end
 
+-- v1.5.43: tutup total. Tidak mengubah P.Config (supaya setelan tidak ikut tersimpan sebagai OFF); G.N4TH_Closed
+-- membuat jalan ulang (Auto Execute / queue_on_teleport) berhenti sampai Roblox ditutup.
+function P.Close()
+    G.N4TH_Closed = true
+    P.Stop()
+    pcall(P.SaveState) -- simpan "tidak berjalan" supaya tidak lanjut otomatis nanti
+    P.NoSave = true
+    print("[T-0R] ditutup lewat tombol X")
+    P.Cleanup()
+end
+
+-- muat ulang data game (cari ulang World / Inventori / dst) tanpa menghapus apa pun
+function P.Refresh()
+    if P.CacheBusy then return end
+    P.CacheBusy = true
+    task.spawn(function()
+        P.Status = "Refresh: menghentikan proses..."
+        P.Stop()
+        local t0 = os.clock()
+        while P.LoopActive and alive() and os.clock() - t0 < 6 do task.wait(0.1) end
+        P.Status = "Refresh: memuat ulang data game..."
+        if P.RJ and P.RJ.rescan then pcall(P.RJ.rescan) else pcall(scanGame) end
+        pcall(hookInput)
+        resetCaches()
+        if alive() then
+            P.Status = Refs.World and "Refresh selesai. Tekan START" or "Refresh: data game belum lengkap (di layar pilih world?)"
+        end
+        P.CacheBusy = false
+    end)
+end
+
+-- hapus cache: file simpanan + semua catatan progres / titik / grid di memori, lalu muat ulang data game.
+-- Setelan (toggle, seed pilihan, World tujuan) tidak dihapus.
+function P.ClearCache()
+    if P.CacheBusy then return end
+    P.CacheBusy = true
+    task.spawn(function()
+        P.Status = "Hapus cache: menghentikan proses..."
+        P.Stop()
+        local t0 = os.clock()
+        while P.LoopActive and alive() and os.clock() - t0 < 6 do task.wait(0.1) end
+        local wasNoSave = P.NoSave
+        P.NoSave = true -- jangan menulis ulang file selagi dihapus
+        local removed = 0
+        for _, f in ipairs({ "T0R_state.json", "T0R_main.lua", "T0R_boot.log" }) do
+            pcall(function()
+                if type(isfile) == "function" and not isfile(f) then return end
+                if type(delfile) == "function" then delfile(f)
+                elseif type(writefile) == "function" then writefile(f, "") end
+                removed = removed + 1
+            end)
+        end
+        P.Phase, P.Post, P.HasState = "PLANT", nil, false
+        Snap, P.CollectDone, emptyDone = nil, false, false
+        P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed = 0, 0, 0, 0, 0, 0, 0
+        P.HarvestMark, P.DropOffUntil = 0, 0
+        table.clear(P.Got)
+        table.clear(P.Grid)
+        P.DropPoint, P.SeedPoint, P.BreakPoint = nil, nil, nil
+        G.N4TH_PlantDrop, G.N4TH_PlantSeed, G.N4TH_PlantBreak = nil, nil, nil
+        resetCaches()
+        lastSaved = nil
+        P.NoSave = wasNoSave
+        -- salinan lokal script (cadangan jalan ulang) diunduh lagi di latar belakang
+        task.spawn(function()
+            local okH, body = pcall(function() return game:HttpGet(UPDATE_URL) end)
+            if okH and type(body) == "string" and #body > 1000 and type(writefile) == "function" then
+                pcall(writefile, "T0R_main.lua", body)
+            end
+        end)
+        if P.RJ and P.RJ.rescan then pcall(P.RJ.rescan) end
+        pcall(hookInput)
+        resetCaches()
+        if alive() then
+            P.Status = ("Cache dihapus (%d file) & data direset. Tekan START untuk mulai dari 0"):format(removed)
+        end
+        P.CacheBusy = false
+    end)
+end
+
 ---------------------------------------------------------------------
 -- WINGS TAMPILAN
 ---------------------------------------------------------------------
@@ -4635,21 +4722,47 @@ local function buildUI()
     -- TAB LAIN (update & dump)
     ---------------------------------------------------------------
     local pO = pages.Lain
-    button(pO, "CEK UPDATE (GITHUB)", 0, 0, IW, 30, C.accent, function(b)
+    button(pO, "CEK UPDATE", 0, 0, 96, 30, C.accent, function(b)
         if b:GetAttribute("Busy") then return end
         b:SetAttribute("Busy", true)
-        b.Text = "MEMERIKSA..."
+        b.Text = "CEK..."
         P.UpdateStatus = "Memeriksa GitHub..."
         task.spawn(function()
             local okUpdate, message, restarted = fetchLatestScript()
             if not restarted then
                 P.UpdateStatus = message
-                b.Text = "CEK UPDATE (GITHUB)"
+                b.Text = "CEK UPDATE"
                 b:SetAttribute("Busy", false)
             end
             if not okUpdate then warn("[T-0R] " .. tostring(message)) end
         end)
     end)
+    do -- v1.5.43: REFRESH + HAPUS CACHE (hapus: ketuk dua kali dalam 3 dtk)
+        local rf = button(pO, "REFRESH", 100, 0, 76, 30, C.card2, function() P.Refresh() end)
+        rf.TextSize = 10
+        local armed, hb = false, nil
+        local idle = Color3.fromRGB(150, 60, 60)
+        hb = button(pO, "HAPUS CACHE", 180, 0, 80, 30, idle, function()
+            if armed then
+                armed = false
+                hb.Text = "HAPUS CACHE"
+                hb.BackgroundColor3 = idle
+                P.ClearCache()
+                return
+            end
+            armed = true
+            hb.Text = "YAKIN?"
+            hb.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
+            task.delay(3, function()
+                if armed and hb.Parent then
+                    armed = false
+                    hb.Text = "HAPUS CACHE"
+                    hb.BackgroundColor3 = idle
+                end
+            end)
+        end)
+        hb.TextSize = 10
+    end
     do
         local rb
         local function paintResume()
@@ -4723,6 +4836,28 @@ local function buildUI()
     end
     minBtn = button(head, "-", W - 38, 9, 28, 24, C.card2, function() setMinimized(not isMin) end)
     minBtn.TextSize = 16
+    do -- v1.5.43: tombol X (ketuk dua kali dalam 3 dtk) menutup seluruh script
+        local armed, closeBtn = false, nil
+        local idle = Color3.fromRGB(120, 45, 45)
+        closeBtn = button(head, "X", W - 70, 9, 28, 24, idle, function()
+            if armed then
+                armed = false
+                P.Close()
+                return
+            end
+            armed = true
+            closeBtn.Text = "OK?"
+            closeBtn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
+            task.delay(3, function()
+                if armed and closeBtn.Parent then
+                    armed = false
+                    closeBtn.Text = "X"
+                    closeBtn.BackgroundColor3 = idle
+                end
+            end)
+        end)
+        closeBtn.TextSize = 11
+    end
 
     local function faceText(pt)
         return (pt.face or 1) < 0 and "kiri" or "kanan"
