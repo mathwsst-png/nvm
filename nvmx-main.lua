@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.35"
+-- N4TH_VERSION = "1.5.36"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -41,7 +41,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.35"
+local N4TH_VERSION = "1.5.36"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3364,8 +3364,16 @@ do (function()
         if lobbyCache and lobbyCache.box.Parent and guiShown(lobbyCache.box) then return lobbyCache end
         lobbyCache = nil
         local lbl
-        for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Text and d.Text:lower():find("world name", 1, true) and guiShown(d) then lbl = d break end
+        local all = pg:GetDescendants()
+        for _, d in ipairs(all) do
+            if (d:IsA("TextLabel") or d:IsA("TextButton")) and type(d.Text) == "string"
+                and d.Text:lower():find("world name", 1, true) and guiShown(d) then lbl = d break end
+        end
+        if not lbl then -- cadangan: cari tombol "Enter World" yang tampil
+            for _, d in ipairs(all) do
+                if (d:IsA("TextLabel") or d:IsA("TextButton")) and type(d.Text) == "string"
+                    and d.Text:lower():find("enter world", 1, true) and guiShown(d) then lbl = d break end
+            end
         end
         if not lbl then return nil end
         local box, btn
@@ -3601,6 +3609,8 @@ do (function()
             local n = inWorldName()
             local lobby = false
             if not RJ.busy then lobby = findLobby() ~= nil end
+            RJ.dbg = ("world=%s lobby=%s tujuan=%s busy=%s"):format(n ~= "" and n or "-", tostring(lobby),
+                RJ.target() ~= "" and RJ.target() or "-", tostring(RJ.busy))
             if n ~= "" and not lobby then
                 RJ.last = n
                 outSince = nil
@@ -4548,7 +4558,7 @@ local function buildUI()
             P.Config.ReconnectWorld = t
             wbox.Text = t
         end)
-        rjLbl = note(pO, "-", 220, 46)
+        rjLbl = note(pO, "-", 218, 54)
     end
     local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(IW, 42) }, pO)
     round(updCard, 8)
@@ -4605,8 +4615,8 @@ local function buildUI()
         elseif curTab == "Lain" then
             setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
             if rjLbl and P.RJ then
-                setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s"):format(
-                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch)))
+                setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s\n%s"):format(
+                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch), tostring(P.RJ.dbg or "")))
             end
         end
     end
