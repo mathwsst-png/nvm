@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.48"
+-- N4TH_VERSION = "1.5.49"
 --   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
@@ -49,7 +49,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.48"
+local N4TH_VERSION = "1.5.49"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -4562,13 +4562,14 @@ local function buildUI()
     -- T-0R UI: ringan (tanpa animasi), 5 tab, satu loop update 4x/detik
     ---------------------------------------------------------------
     local C = {
-        bg = Color3.fromRGB(17, 17, 23), card = Color3.fromRGB(27, 27, 37), card2 = Color3.fromRGB(40, 40, 56),
-        accent = Color3.fromRGB(124, 92, 255), green = Color3.fromRGB(46, 190, 110), red = Color3.fromRGB(225, 80, 80),
-        amber = Color3.fromRGB(205, 145, 40), lime = Color3.fromRGB(100, 165, 70), teal = Color3.fromRGB(45, 160, 160),
-        text = Color3.fromRGB(236, 236, 246), sub = Color3.fromRGB(140, 146, 168), off = Color3.fromRGB(52, 52, 68),
+        bg = Color3.fromRGB(14, 15, 18), side = Color3.fromRGB(10, 11, 13),
+        card = Color3.fromRGB(22, 24, 29), card2 = Color3.fromRGB(31, 34, 41),
+        accent = Color3.fromRGB(40, 132, 255), green = Color3.fromRGB(52, 211, 153), red = Color3.fromRGB(214, 72, 82),
+        amber = Color3.fromRGB(92, 68, 26), lime = Color3.fromRGB(38, 76, 48), teal = Color3.fromRGB(24, 72, 84),
+        text = Color3.fromRGB(230, 233, 240), sub = Color3.fromRGB(122, 130, 146), off = Color3.fromRGB(31, 34, 41),
         white = Color3.new(1, 1, 1),
     }
-    local W, PAD, IW = 280, 10, 260
+    local W, IW, SIDE = 328, 260, 48
 
     local function new(class, props, par)
         local o = Instance.new(class)
@@ -4578,7 +4579,7 @@ local function buildUI()
     end
     local function round(o, r)
         local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, r or 8)
+        c.CornerRadius = UDim.new(0, r or 6)
         c.Parent = o
     end
     local function label(par, text, x, y, w, h, size, color, font)
@@ -4591,9 +4592,9 @@ local function buildUI()
     local function button(par, text, x, y, w, h, color, cb)
         local b = new("TextButton", {
             BackgroundColor3 = color, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
-            Text = text, TextSize = 12, TextColor3 = C.white, Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = text, TextSize = 12, TextColor3 = C.white, Font = Enum.Font.GothamMedium, TextTruncate = Enum.TextTruncate.AtEnd,
         }, par)
-        round(b, 8)
+        round(b, 6)
         if cb then b.MouseButton1Click:Connect(function() cb(b) end) end
         return b
     end
@@ -4606,54 +4607,71 @@ local function buildUI()
     end
 
     -- bingkai utama + header
-    local fullH = 384
+    local fullH = 356
     local f = new("Frame", {
         BackgroundColor3 = C.bg, BorderSizePixel = 0, Size = UDim2.fromOffset(W, fullH),
         Position = UDim2.new(0, 12, 0.5, -fullH / 2), Active = true, Draggable = true,
     }, Gui)
-    round(f, 12)
-    new("UIStroke", { Color = C.accent, Transparency = 0.7, Thickness = 1 }, f)
+    round(f, 10)
+    new("UIStroke", { Color = C.card2, Thickness = 1 }, f)
 
-    local head = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(W, 42) }, f)
-    local brand = label(head, "T-0R", 12, 3, 120, 24, 20, C.white, Enum.Font.GothamBlack)
-    new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(175, 125, 255), Color3.fromRGB(70, 205, 255)) }, brand)
-    label(head, "Auto Plant  |  v" .. N4TH_VERSION, 12, 26, 200, 12, 10, C.sub)
+    -- header: nama + lencana status
+    local head = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(W, 40) }, f)
+    local logo = new("Frame", { BackgroundColor3 = C.accent, BorderSizePixel = 0, Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(16, 16) }, head)
+    round(logo, 8)
+    local hole = new("Frame", { BackgroundColor3 = C.bg, BorderSizePixel = 0, Position = UDim2.fromOffset(6, 3), Size = UDim2.fromOffset(7, 7) }, logo)
+    round(hole, 4)
+    label(head, "T-0R", 42, 0, 52, 40, 17, C.white, Enum.Font.GothamBlack)
+    local badge = new("TextLabel", {
+        BackgroundColor3 = C.card2, BorderSizePixel = 0, Position = UDim2.fromOffset(96, 11), Size = UDim2.fromOffset(62, 18),
+        Text = "Idle", TextSize = 10, TextColor3 = C.white, Font = Enum.Font.GothamBold,
+    }, head)
+    round(badge, 4)
+    label(head, "v" .. N4TH_VERSION, 166, 0, 60, 40, 10, C.sub)
 
-    local body = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 42), Size = UDim2.fromOffset(W, fullH - 42) }, f)
+    local body = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(W, fullH - 40) }, f)
+    local side = new("Frame", { BackgroundColor3 = C.side, BorderSizePixel = 0, Position = UDim2.fromOffset(6, 4), Size = UDim2.fromOffset(SIDE - 8, fullH - 50) }, body)
+    round(side, 8)
+    new("Frame", { BackgroundColor3 = C.card2, BorderSizePixel = 0, Size = UDim2.fromOffset(W, 1) }, body)
 
-    -- status
-    local pill = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(PAD, 0), Size = UDim2.fromOffset(IW, 28) }, body)
-    round(pill, 8)
-    local dot = new("Frame", { BackgroundColor3 = C.sub, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(8, 8) }, pill)
-    round(dot, 4)
-    local statusLbl = label(pill, "-", 26, 0, IW - 34, 28, 11, C.text)
+    -- status di bawah konten
+    local pill = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(SIDE + 8, 280), Size = UDim2.fromOffset(IW, 28) }, body)
+    round(pill)
+    local dot = new("Frame", { BackgroundColor3 = C.sub, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 11), Size = UDim2.fromOffset(6, 6) }, pill)
+    round(dot, 3)
+    local statusLbl = label(pill, "-", 24, 0, IW - 30, 28, 10, C.sub)
 
-    -- tab
+    -- tab vertikal (sidebar ikon)
     local TABS = { "Utama", "Titik", "Break", "Title", "Wings", "Lain" }
-    local pages, tabBtns, curTab = {}, {}, "Utama"
+    local ICONS = { "🏠", "📍", "🔨", "🏷", "✨", "⚙" }
+    local pages, tabBtns, marks, curTab = {}, {}, {}, "Utama"
     local refreshUI
     local function showTab(name)
         curTab = name
         for n, pg in pairs(pages) do pg.Visible = (n == name) end
         for n, b in pairs(tabBtns) do
-            b.BackgroundColor3 = (n == name) and C.accent or C.card
-            b.TextColor3 = (n == name) and C.white or C.sub
+            b.BackgroundTransparency = (n == name) and 0 or 1
+            b.TextTransparency = (n == name) and 0 or 0.45
+            marks[n].Visible = (n == name)
         end
         G.N4TH_PlantTab = name
         if refreshUI then refreshUI() end
     end
     for i, name in ipairs(TABS) do
-        local b = button(body, name, PAD + (i - 1) * 43, 34, 40, 26, C.card, function() showTab(name) end)
-        b.TextSize = 10
+        local y = 6 + (i - 1) * 50
+        local b = button(side, ICONS[i], 3, y, 34, 32, C.card2, function() showTab(name) end)
+        b.TextSize = 15
+        label(side, name, 0, y + 33, 40, 12, 8, C.sub).TextXAlignment = Enum.TextXAlignment.Center
+        marks[name] = new("Frame", { BackgroundColor3 = C.accent, BorderSizePixel = 0, Position = UDim2.fromOffset(0, y + 8), Size = UDim2.fromOffset(2, 16) }, side)
         tabBtns[name] = b
-        pages[name] = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(PAD, 68), Size = UDim2.fromOffset(IW, 266), Visible = false }, body)
+        pages[name] = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(SIDE + 8, 8), Size = UDim2.fromOffset(IW, 266), Visible = false }, body)
     end
 
     ---------------------------------------------------------------
     -- TAB UTAMA
     ---------------------------------------------------------------
     local pU = pages.Utama
-    local btn = button(pU, "START", 0, 0, IW, 40, C.green, function()
+    local btn = button(pU, "START", 0, 0, IW, 40, C.accent, function()
         if P.Running then P.Stop() else P.Start() end
     end)
     btn.TextSize = 15
@@ -5069,10 +5087,12 @@ local function buildUI()
         local running = P.Running
         setText(statusLbl, tostring(P.Status or "-"))
         setColor(dot, running and C.green or C.sub)
+        setText(badge, running and "Aktif" or "Idle")
+        setColor(badge, running and C.accent or C.card2)
         if isMin then return end
         if curTab == "Utama" then
             setText(btn, running and "STOP" or (P.HasState and "LANJUT" or "START"))
-            setColor(btn, running and C.red or C.green)
+            setColor(btn, running and C.red or C.accent)
             local sid = P.Config.SeedId
             setText(seedBtn, sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (ketuk untuk pilih)")
             local bid = blockOfSeed(sid)
