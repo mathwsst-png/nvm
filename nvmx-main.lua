@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.34"
+-- N4TH_VERSION = "1.5.35"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -37,10 +37,11 @@
 --   * v1.5.32: state (tahap terakhir, titik, grid, setelan) disimpan ke T0R_state.json; setelah disconnect + script dijalankan ulang -> lanjut otomatis dari tahap terakhir
 --   * v1.5.33: AUTO RECONNECT dirombak (terlempar dari world / di luar world -> langsung masuk lagi tanpa batas percobaan, script tetap jalan & lanjut dari tahap terakhir) + ANTI AFK / ANTI DISCONNECT
 --   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
+--   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.34"
+local N4TH_VERSION = "1.5.35"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3615,6 +3616,41 @@ do (function()
         end
     end)
 
+    -- ---------- JALAN ULANG OTOMATIS (tanpa executor) ----------
+    -- Kalau game memindahkan kamu ke place lain (lobby) script lama hancur. queue_on_teleport menjalankan
+    -- script lagi di place baru; AutoResume (T0R_state.json) lalu melanjutkan tahap terakhir, dan pengawas di atas
+    -- memasukkan kamu ke world tujuan.
+    do
+        local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+            or (getgenv and getgenv().queue_on_teleport)
+        RJ.relaunch = "tidak didukung executor"
+        if type(q) == "function" and not RJ.queued then
+            local code = 'repeat task.wait() until game:IsLoaded() task.wait(2) '
+                .. 'local ok, s = pcall(function() return game:HttpGet("' .. UPDATE_URL .. '") end) '
+                .. 'if ok and type(s) == "string" and #s > 1000 then local f = (loadstring or load)(s) if f then f() end end'
+            if pcall(q, code) then
+                RJ.queued = true
+                RJ.relaunch = "aktif (jalan ulang otomatis setelah pindah place)"
+            end
+        end
+        -- layar error "disconnected": coba masuk ulang ke place yang sama
+        pcall(function()
+            local GuiService = game:GetService("GuiService")
+            local TeleportService = game:GetService("TeleportService")
+            RJ.conns[#RJ.conns + 1] = GuiService.ErrorMessageChanged:Connect(function(msg)
+                if not alive() or P.Config.AutoReconnect == false or tostring(msg or "") == "" then return end
+                RJ.status = "Disconnect: " .. tostring(msg):sub(1, 60) .. " -> masuk ulang server"
+                task.wait(1.5)
+                for _ = 1, 5 do
+                    if not alive() then return end
+                    local ok = pcall(TeleportService.Teleport, TeleportService, game.PlaceId, LocalPlayer)
+                    if ok then break end
+                    task.wait(3)
+                end
+            end)
+        end)
+    end
+
     -- ---------- ANTI AFK / ANTI DISCONNECT ----------
     local VirtualUser = game:GetService("VirtualUser")
     local function poke()
@@ -4512,7 +4548,7 @@ local function buildUI()
             P.Config.ReconnectWorld = t
             wbox.Text = t
         end)
-        rjLbl = note(pO, "-", 224, 40)
+        rjLbl = note(pO, "-", 220, 46)
     end
     local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(IW, 42) }, pO)
     round(updCard, 8)
@@ -4569,8 +4605,8 @@ local function buildUI()
         elseif curTab == "Lain" then
             setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
             if rjLbl and P.RJ then
-                setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World terakhir: %s | AFK ping: %d"):format(
-                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0))
+                setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s"):format(
+                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch)))
             end
         end
     end
