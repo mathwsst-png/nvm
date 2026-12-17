@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.33"
+-- N4TH_VERSION = "1.5.34"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -36,10 +36,11 @@
 --   * v1.5.31: fase break dipercepat (place 60ms, pukul 110ms, jeda pecah 30ms); semua fitur dump (wings, diagnosa, ekonomi) + jendela hasil + log error dihapus
 --   * v1.5.32: state (tahap terakhir, titik, grid, setelan) disimpan ke T0R_state.json; setelah disconnect + script dijalankan ulang -> lanjut otomatis dari tahap terakhir
 --   * v1.5.33: AUTO RECONNECT dirombak (terlempar dari world / di luar world -> langsung masuk lagi tanpa batas percobaan, script tetap jalan & lanjut dari tahap terakhir) + ANTI AFK / ANTI DISCONNECT
+--   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.33"
+local N4TH_VERSION = "1.5.34"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
@@ -3345,8 +3346,88 @@ do (function()
         return RJ.last
     end
 
+    -- ---------- layar pilih world (GUI): kolom "World Name" + tombol "Enter World" ----------
+    local function guiShown(g)
+        local o = g
+        while o and o ~= game do
+            if o:IsA("GuiObject") and not o.Visible then return false end
+            if o:IsA("ScreenGui") and not o.Enabled then return false end
+            o = o.Parent
+        end
+        return true
+    end
+    local lobbyCache
+    local function findLobby()
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if not pg then return nil end
+        if lobbyCache and lobbyCache.box.Parent and guiShown(lobbyCache.box) then return lobbyCache end
+        lobbyCache = nil
+        local lbl
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text and d.Text:lower():find("world name", 1, true) and guiShown(d) then lbl = d break end
+        end
+        if not lbl then return nil end
+        local box, btn
+        local root = lbl.Parent
+        for _ = 1, 4 do
+            if not root then break end
+            for _, d in ipairs(root:GetDescendants()) do
+                if not box and d:IsA("TextBox") and guiShown(d) then box = d end
+                if not btn and (d:IsA("TextButton") or d:IsA("ImageButton")) and guiShown(d) then
+                    local t = d:IsA("TextButton") and d.Text or ""
+                    local own = ""
+                    for _, c in ipairs(d:GetDescendants()) do if c:IsA("TextLabel") then own = own .. " " .. c.Text end end
+                    if (t .. own):lower():find("enter", 1, true) then btn = d end
+                end
+            end
+            if box then break end
+            root = root.Parent
+        end
+        if not box then return nil end
+        lobbyCache = { box = box, btn = btn }
+        return lobbyCache
+    end
+    local function fireSig(sig)
+        local n = 0
+        if type(getconnections) == "function" then
+            local ok, cs = pcall(getconnections, sig)
+            if ok and type(cs) == "table" then
+                for _, c in ipairs(cs) do
+                    if pcall(function() c:Fire() end) then n = n + 1 end
+                end
+            end
+        end
+        return n
+    end
+    local function enterViaGui(name)
+        local lb = findLobby()
+        if not lb then return false, "layar pilih world tidak terbaca" end
+        local box, btn = lb.box, lb.btn
+        pcall(function() box:CaptureFocus() end)
+        box.Text = name
+        task.wait(0.15)
+        local fired = fireSig(box.FocusLost)
+        if type(firesignal) == "function" then
+            pcall(firesignal, box.FocusLost, true)
+        end
+        pcall(function() box:ReleaseFocus(true) end)
+        if btn then
+            task.wait(0.15)
+            if fireSig(btn.MouseButton1Click) + fireSig(btn.Activated) == 0 and type(firesignal) == "function" then
+                pcall(firesignal, btn.MouseButton1Click)
+                pcall(firesignal, btn.Activated)
+            end
+        end
+        local t0 = os.clock()
+        while alive() and os.clock() - t0 < 8 do
+            if not findLobby() or inWorldName() == name then return true end
+            task.wait(0.15)
+        end
+        return false, "klik Enter World tidak berhasil"
+    end
+
     -- masuk world lewat menu game (sama seperti ketik nama world lalu Enter), port enterWorld n4th-main
-    local function enterWorld(name)
+    local function enterViaMenu(name)
         local w = Refs.World
         if not w or name == "" then return false, "nama world tidak diketahui" end
         local oldFg = rawget(w, "fg")
@@ -3374,6 +3455,21 @@ do (function()
             task.wait(0.1)
         end
         return false, "world penuh / dikunci / gagal"
+    end
+
+    local function enterWorld(name)
+        local ok1, err1, hop = false, nil, false
+        if findLobby() then
+            -- sedang di layar pilih world: isi kolom & tekan Enter World dulu, menu game sebagai cadangan
+            ok1, err1 = enterViaGui(name)
+            if ok1 then return true end
+        end
+        local ok2, err2, hop2 = enterViaMenu(name)
+        if ok2 then return true end
+        if not findLobby() then return false, tostring(err2 or err1), hop2 end
+        local ok3, err3 = enterViaGui(name)
+        if ok3 then return true end
+        return false, tostring(err3 or err2 or err1)
     end
 
     -- referensi game basi (tabel World / State / Inventori berganti): cari ulang semuanya
@@ -3427,7 +3523,7 @@ do (function()
                 try = try + 1
                 RJ.status = ("%s: masuk %s (percobaan %d)"):format(reason, target, try)
                 if wasRunning then P.Status = RJ.status end
-                if inWorldName() == target and playerState() then ok = true break end
+                if inWorldName() == target and playerState() and not findLobby() then ok = true break end
                 local e, err = enterWorld(target)
                 if e then ok = true break end
                 RJ.status = ("Gagal masuk %s: %s (percobaan %d)"):format(target, tostring(err), try)
@@ -3502,10 +3598,12 @@ do (function()
         while alive() do
             task.wait(0.5)
             local n = inWorldName()
-            if n ~= "" then
+            local lobby = false
+            if not RJ.busy then lobby = findLobby() ~= nil end
+            if n ~= "" and not lobby then
                 RJ.last = n
                 outSince = nil
-            elseif Refs.World and not RJ.busy and P.Config.AutoReconnect ~= false and RJ.target() ~= "" then
+            elseif (n == "" or lobby) and not RJ.busy and P.Config.AutoReconnect ~= false and RJ.target() ~= "" then
                 outSince = outSince or os.clock()
                 if os.clock() - outSince >= 1.5 then
                     outSince = nil
