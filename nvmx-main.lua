@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.46"
+-- N4TH_VERSION = "1.5.47"
 --   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
@@ -49,7 +49,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.46"
+local N4TH_VERSION = "1.5.47"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -3500,7 +3500,7 @@ function P.Start(fresh)
         P.Status = "Lanjut: " .. tostring(P.Post or P.Phase)
     end
     P.HasState = true
-    P.Running, P.WantRun = true, false
+    P.Running, P.WantRun, P.UserStop = true, false, false
     P.Dropping = false
     startAutoCollector()
     P.LoopActive = true
@@ -3529,7 +3529,7 @@ function P.Restart() -- Stop (kalau jalan) lalu mulai dari awal
     P.Start(true)
 end
 
-function P.Stop() P.Running, P.WantRun = false, false end
+function P.Stop() P.Running, P.WantRun, P.UserStop = false, false, true end
 
 ---------------------------------------------------------------------
 -- AUTO RECONNECT (dirombak v1.5.33) + ANTI AFK / ANTI DISCONNECT
@@ -4010,7 +4010,16 @@ end)() end
 -- titik, grid, setelan, dan tahap terakhir dipulihkan; kalau saat itu sedang berjalan -> lanjut otomatis.
 ---------------------------------------------------------------------
 local HttpService = game:GetService("HttpService")
-local STATE_FILE = "T0R_state.json"
+-- v1.5.47: satu file per akun (dulu 2 akun di folder yang sama saling menimpa)
+local STATE_FILE = "T0R_state_" .. tostring(LocalPlayer.UserId) .. ".json"
+-- file akun ini; kalau belum ada, pakai file lama
+function P.StatePath()
+    if type(isfile) == "function" then
+        local ok, has = pcall(isfile, STATE_FILE)
+        if ok and not has then return "T0R_state.json" end
+    end
+    return STATE_FILE
+end
 
 local function stateSnapshot()
     local cfg = {}
@@ -4021,7 +4030,7 @@ local function stateSnapshot()
     local got = {}
     for sid in pairs(P.Got) do got[#got + 1] = sid end
     return {
-        v = 1, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
+        v = 1, userStop = P.UserStop == true, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
         world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
         cfg = cfg, got = got, grid = P.Grid, blockPts = P.BlockPts, seedPts = P.SeedPts, brk = P.BreakPoint, title = P.Title,
@@ -4039,10 +4048,10 @@ end
 function P.LoadState()
     if type(readfile) ~= "function" then return false end
     if type(isfile) == "function" then
-        local okI, has = pcall(isfile, STATE_FILE)
+        local okI, has = pcall(isfile, P.StatePath())
         if not (okI and has) then return false end
     end
-    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(STATE_FILE)) end)
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(P.StatePath())) end)
     if not ok or type(data) ~= "table" then return false end
     if P.RJ and P.RJ.last == "" and type(data.world) == "string" and data.world ~= "" then P.RJ.last = data.world end
     for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
@@ -4073,7 +4082,9 @@ function P.LoadState()
         P.CollectDone = data.collectDone and true or false
         P.HasState = true
     end
-    return data.running == true
+    P.UserStop = data.userStop == true
+    -- v1.5.47: lanjut otomatis kecuali kamu sendiri yang menekan STOP
+    return data.running == true or (data.hasState == true and not P.UserStop)
 end
 
 task.spawn(function()
@@ -4406,7 +4417,7 @@ function P.ClearCache()
         local wasNoSave = P.NoSave
         P.NoSave = true -- jangan menulis ulang file selagi dihapus
         local removed = 0
-        for _, f in ipairs({ "T0R_state.json", "T0R_main.lua", "T0R_boot.log" }) do
+        for _, f in ipairs({ STATE_FILE, "T0R_state.json", "T0R_main.lua", "T0R_boot.log" }) do
             pcall(function()
                 if type(isfile) == "function" and not isfile(f) then return end
                 if type(delfile) == "function" then delfile(f)
@@ -5160,7 +5171,7 @@ if not ok or not res then
     -- ambil world terakhir dari state supaya reconnect tahu tujuannya, lalu cari data game terus sampai ketemu
     pcall(function()
         if P.RJ and P.RJ.last == "" and type(readfile) == "function" then
-            local d = HttpService:JSONDecode(readfile(STATE_FILE))
+            local d = HttpService:JSONDecode(readfile(P.StatePath()))
             if type(d) == "table" and type(d.world) == "string" then P.RJ.last = d.world end
         end
     end)
