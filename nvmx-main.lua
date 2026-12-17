@@ -1,5 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.41"
+-- N4TH_VERSION = "1.5.42"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -39,6 +39,7 @@
 --   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
 --   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
 --   * v1.5.37: script yang jalan ulang di layar pilih world tidak berhenti di "Data belum lengkap": world terakhir dibaca dari state, langsung masuk, lalu data game dicari ulang & kerja dilanjutkan
+--   * v1.5.42: start-up lebih cepat setelah keluar dari world (tunggu GameReady maks 8 dtk kalau state tersimpan punya world, tadinya 30 dtk di layar pilih world); tab Lain menampilkan waktu tiap tahap start-up (tunggu game / UI / data siap)
 --   * v1.5.41: tidak ada lagi UI ganda (salinan yang sudah dibersihkan salinan lain berhenti sebelum membuat UI); penjaga jalan ganda diperpanjang jadi 40 dtk; layar pilih world tanpa teks (huruf gambar) dikenali dari kolom ketiknya
 --   * v1.5.40: layar pilih world dikenali lebih longgar (teks "World Name" di placeholder kolom ikut dicek); pesan gagal masuk lebih jelas + daftar kolom/tombol yang terlihat di layar saat lobby tidak terbaca
 --   * v1.5.39: penjaga jalan ganda (Auto Execute + queue_on_teleport tidak saling menghancurkan); unduhan salinan lokal T0R_main.lua ditunda 20 dtk supaya tidak bersaing dengan start-up
@@ -46,7 +47,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.41"
+local N4TH_VERSION = "1.5.42"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.39: kalau salinan lain baru mulai < 15 dtk lalu dan belum selesai boot (Auto Execute + queue_on_teleport
 -- jalan bersamaan), salinan ini dilewati; kalau tidak, yang lama dibersihkan lalu mulai ulang seperti biasa.
@@ -134,12 +135,23 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
 assert(PlayerGui, "[T-0R] PlayerGui tidak ketemu")
 if not game:IsLoaded() then game.Loaded:Wait() end
 do
+    -- v1.5.42: di layar pilih world GameReady tidak pernah menyala, jadi menunggu 30 dtk percuma. Kalau state tersimpan
+    -- sudah punya world (jalan ulang setelah keluar dari world), tunggu maks 8 dtk; data yang belum lengkap tetap
+    -- dicari ulang tiap 2 dtk oleh loop di bagian INIT sampai ketemu.
+    local waitCap = 30
+    pcall(function()
+        if type(isfile) == "function" and type(readfile) == "function" and isfile("T0R_state.json") then
+            local d = game:GetService("HttpService"):JSONDecode(readfile("T0R_state.json"))
+            if type(d) == "table" and type(d.world) == "string" and d.world ~= "" then waitCap = 8 end
+        end
+    end)
     local t0 = os.clock()
-    while alive() and os.clock() - t0 < 30 do
+    while alive() and os.clock() - t0 < waitCap do
         if LocalPlayer:GetAttribute("GameReady") == true and PlayerGui:FindFirstChild("GameGui") then break end
         task.wait(0.25)
     end
     task.wait(0.5)
+    P.Tm = { wait = os.clock() - P.StartedAt }
 end
 -- v1.5.41: salinan ini sudah digantikan/dibersihkan salinan lain selama menunggu -> berhenti, jangan bikin UI kedua
 if not alive() then return end
@@ -4741,7 +4753,10 @@ local function buildUI()
         elseif curTab == "Wings" then
             if not wingsFilled then fillWings() end
         elseif curTab == "Lain" then
-            setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
+            local tm = P.Tm or {}
+            local function sec(v) return v and ("%.0fs"):format(v) or "-" end
+            setText(updLbl, "Update: " .. tostring(P.UpdateStatus)
+                .. ("\nStart (sejak script jalan): tunggu game %s | UI %s | data siap %s"):format(sec(tm.wait), sec(tm.ui), sec(tm.boot)))
             if rjLbl and P.RJ then
                 setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s\n%s"):format(
                     tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch) .. " | log: " .. tostring(P.RJ.bootlog or ""), tostring(P.RJ.dbg or "")))
@@ -4765,11 +4780,13 @@ end
 if not alive() then return end
 P.Status = "Mencari data game..."
 buildUI()
+if P.Tm then P.Tm.ui = os.clock() - P.StartedAt end
 
 -- setelah data game terbaca (langsung, atau setelah masuk world dari layar pilih world)
 function P.Boot()
     if P.Booted then return end
     P.Booted = true
+    if P.Tm then P.Tm.boot = os.clock() - P.StartedAt end
     pcall(findTreeRefs)
     if P.RJ then pcall(P.RJ.hook) end
     P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
