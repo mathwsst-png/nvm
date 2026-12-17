@@ -2180,24 +2180,43 @@ local function collectLoop(opts)
 end
 
 local doDrop -- didefinisikan setelah collectHarvest (dipakai siklus route drop)
+local seedPointOk, seedDropList -- didefinisikan di bagian titik drop seed (dipakai collectHarvest)
 
--- Blok penuh di tengah ambil drop panen (ala Auto Route Drop n4th-main):
--- catat posisi -> respawn -> jalan ke titik drop dari spawn -> drop semua blok panen -> balik ke posisi tadi.
+-- Blok dan/atau seed penuh (200) di tengah ambil drop panen (ala Auto Route Drop n4th-main):
+-- catat posisi -> respawn -> jalan ke titik drop masing-masing dari spawn (blok -> titik drop blok,
+-- seed -> titik drop seed) -> balik ke posisi tadi.
 -- true = siap lanjut mengambil sisa drop; false = gagal (pakai alur lama: respawn biasa).
-local function routeDropCycle()
+local function routeDropCycle(blockIsFull, seedIsFull)
     local s = playerState()
     if not s or s.dead then return false end
     local rx, ry = startNode(s)
-    P.Status = "Blok penuh (200): respawn, drop di titik drop, lalu lanjut ambil drop panen"
+    if blockIsFull and seedIsFull then
+        P.Status = "Blok & seed penuh (200): respawn, drop di titik masing-masing, lalu lanjut"
+    elseif seedIsFull then
+        P.Status = "Seed penuh (200): respawn, drop di titik seed, lalu lanjut ambil drop panen"
+    else
+        P.Status = "Blok penuh (200): respawn, drop di titik drop, lalu lanjut ambil drop panen"
+    end
     if not respawnAndWait(live) then return false end
     P.Respawns = P.Respawns + 1
     -- bersihkan cache rute / skip (Snap tetap dipertahankan supaya drop lama tidak ikut diambil)
     table.clear(BadEdge) table.clear(CSkip) table.clear(CTry) table.clear(DropFail)
     Reach = nil
     if not live() then return false end
-    doDrop(1)
-    if not live() then return false end
-    if blockFull(harvestBlocks()) then return false end -- drop gagal, blok masih penuh
+    if blockIsFull then
+        doDrop(1)
+        if not live() then return false end
+    end
+    if seedIsFull then
+        local sl = seedDropList(200, nil)
+        if #sl > 0 then
+            doDrop(nil, P.SeedPoint, sl)
+            if not live() then return false end
+            P.SeedParked = true -- seed di titik seed diambil lagi nanti untuk ditanam
+        end
+    end
+    if blockIsFull and blockFull(harvestBlocks()) then return false end -- drop gagal, blok masih penuh
+    if seedIsFull and P.SeedsFull() then return false end                 -- drop gagal, seed masih penuh
     P.Status = "Drop selesai: kembali ke area drop panen"
     if rx and hookInput() then
         MoveCond = live
@@ -2218,7 +2237,7 @@ local function collectHarvest()
     local cycles, tStart = 0, os.clock()
     while live() do
         local ok, result = collectLoop({
-            filter = freshFilter(blocks), full = function() return blockFull(blocks) end,
+            filter = freshFilter(blocks), full = function() return blockFull(blocks) or P.SeedsFull() end,
             maxSec = P.Config.CollectMaxSec or 180, label = "Ambil drop hasil panen",
         })
         if not ok then P.Status = tostring(result) .. "; ambil drop dilewati" return false end
@@ -2227,16 +2246,21 @@ local function collectHarvest()
             return true
         end
         if result ~= "penuh" then return true end -- waktu habis
-        -- blok penuh: masih ada drop panen yang tertinggal di world?
-        local canRoute = P.Config.RouteDrop ~= false and dropPointOk() and os.clock() >= (P.DropOffUntil or 0)
-        local remaining = #matchDrops(freshFilter(blocks), os.clock(), true)
+        -- blok dan/atau seed penuh: masih ada drop panen yang tertinggal di world?
+        local bf, sf = blockFull(blocks), P.SeedsFull()
+        local nowc = os.clock()
+        local blockOk = P.Config.RouteDrop ~= false and dropPointOk() and nowc >= (P.DropOffUntil or 0)
+        local seedOk = seedPointOk() and nowc >= (P.SeedOffUntil or 0)
+        -- semua yang penuh harus punya titik drop yang siap, kalau tidak langsung respawn (jangan menunggu)
+        local canRoute = (not bf or blockOk) and (not sf or seedOk)
+        local remaining = #matchDrops(freshFilter(blocks), nowc, true)
         if not canRoute or remaining == 0 then
-            P.Status = "Blok penuh (200): respawn..."
+            P.Status = (sf and not bf) and "Seed penuh (200): respawn..." or "Blok penuh (200): respawn..."
             return true
         end
         cycles = cycles + 1
         if cycles > 40 or os.clock() - tStart > 1800 then return true end
-        if not routeDropCycle() then
+        if not routeDropCycle(bf, sf) then
             P.Status = "Route drop gagal; lanjut respawn biasa"
             return true
         end
@@ -2307,7 +2331,7 @@ end
 -- TITIK DROP SEED: seed hasil break yang sudah 200 di-drop di titik seed khusus,
 -- lalu setelah fase break selesai seed itu diambil lagi untuk ditanam.
 ---------------------------------------------------------------------
-local function seedPointOk()
+function seedPointOk()
     local d = P.SeedPoint
     return d ~= nil and Refs.World ~= nil and d.world == Refs.World.name
 end
@@ -2327,13 +2351,21 @@ local function relevantSeeds(blockId)
     return ids
 end
 
-local function seedDropList(limit, blockId)
+function seedDropList(limit, blockId)
     local out = {}
     for sid in pairs(relevantSeeds(blockId)) do
         local n = invCount(sid)
         if n >= limit then out[#out + 1] = { id = sid, n = n } end
     end
     return out
+end
+
+-- ada seed relevan yang sudah 200 di inventori? (drop seed ditolak game kalau penuh, jadi harus di-drop)
+function P.SeedsFull()
+    for sid in pairs(relevantSeeds(nil)) do
+        if invCount(sid) >= 200 then return true end
+    end
+    return false
 end
 
 -- jumlah seed (relevan) yang tergeletak di titik seed
@@ -3871,11 +3903,11 @@ if not ok then log("error: " .. tostring(err):sub(1, 80)) end
     -- ---------- ANTI AFK / ANTI DISCONNECT ----------
     local VirtualUser = game:GetService("VirtualUser")
     local function poke()
-        pcall(function()
+        local okPoke = pcall(function()
             VirtualUser:CaptureController()
             VirtualUser:ClickButton2(Vector2.new())
         end)
-        AFK.count = AFK.count + 1
+        if okPoke then AFK.count = AFK.count + 1 end
         AFK.last = os.clock()
     end
     AFK.conns[#AFK.conns + 1] = LocalPlayer.Idled:Connect(function()
@@ -3959,6 +3991,7 @@ end
 task.spawn(function()
     while alive() do
         task.wait(1.5)
+        if not alive() then break end -- salinan lama jangan menimpa file state salinan baru
         pcall(P.SaveState)
     end
 end)
@@ -4226,6 +4259,7 @@ RunService:BindToRenderStep("n4thNameFx", Enum.RenderPriority.Last.Value + 1, na
 ---------------------------------------------------------------------
 local Gui
 function P.Cleanup()
+    P.NoSave = true -- salinan yang dibersihkan tidak boleh menulis state lagi (running=false menimpa salinan baru)
     pcall(P.ClearWings)
     P.Running = false
     P.Reconnecting = false
@@ -4996,7 +5030,14 @@ function P.Boot()
         P.Start()
     elseif wasRunning and P.Config.AutoResume ~= false and P.HasState then
         P.Status = "Lanjut otomatis dari tahap terakhir sebelum disconnect..."
-        task.delay(2, function() if alive() and not P.Running then P.Start() end end)
+        task.spawn(function()
+            task.wait(2)
+            for _ = 1, 15 do
+                if not alive() or P.Running then return end
+                if Refs.World and playerState() then P.Start() return end
+                task.wait(1)
+            end
+        end)
     end
 end
 
