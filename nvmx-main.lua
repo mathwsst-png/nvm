@@ -1,6 +1,5 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.44"
---   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
+-- N4TH_VERSION = "1.5.30"
 -- Dibuat ulang dari nol (hanya bagian penting dari n4th-main.lua v6.7.42-fix71)
 --   * Cari data game lewat getgc: World, Inventori, State (posisi), Hud (jangkauan), ItemDB, SetTile
 --   * plantScan (port farmerScan): pindai SELURUH world, pilih baris yang sedang dikerjakan / terdekat
@@ -34,43 +33,15 @@
 --   * v1.5.17: watermark nama @T-0R (panel + tag di atas karakter), dijaga tiap frame agar tidak balik ke nama asli
 --   * v1.5.16: watermark nama @T-0R (panel kiri atas + tag di atas karakter)
 --   * v1.5.14: titik drop SEED: seed hasil break 200 -> drop di titik seed, lanjut break; selesai break seed diambil lagi untuk tanam
---   * v1.5.31: fase break dipercepat (place 60ms, pukul 110ms, jeda pecah 30ms); semua fitur dump (wings, diagnosa, ekonomi) + jendela hasil + log error dihapus
---   * v1.5.32: state (tahap terakhir, titik, grid, setelan) disimpan ke T0R_state.json; setelah disconnect + script dijalankan ulang -> lanjut otomatis dari tahap terakhir
---   * v1.5.33: AUTO RECONNECT dirombak (terlempar dari world / di luar world -> langsung masuk lagi tanpa batas percobaan, script tetap jalan & lanjut dari tahap terakhir) + ANTI AFK / ANTI DISCONNECT
---   * v1.5.34: Auto Reconnect juga membaca layar pilih world (kolom World Name / Enter World) dan mengisinya langsung
---   * v1.5.35: script dijalankan ulang OTOMATIS setelah terlempar / pindah place (queue_on_teleport) + auto rejoin saat layar error disconnect, tanpa executor lagi
---   * v1.5.37: script yang jalan ulang di layar pilih world tidak berhenti di "Data belum lengkap": world terakhir dibaca dari state, langsung masuk, lalu data game dicari ulang & kerja dilanjutkan
---   * v1.5.43: tombol X (header, ketuk dua kali) menutup SELURUH script sampai Roblox ditutup; tab Lain: tombol REFRESH (muat ulang data game) dan HAPUS CACHE (hapus T0R_state.json / T0R_main.lua / T0R_boot.log + reset titik, grid, progres)
---   * v1.5.42: start-up lebih cepat setelah keluar dari world (tunggu GameReady maks 8 dtk kalau state tersimpan punya world, tadinya 30 dtk di layar pilih world); tab Lain menampilkan waktu tiap tahap start-up (tunggu game / UI / data siap)
---   * v1.5.41: tidak ada lagi UI ganda (salinan yang sudah dibersihkan salinan lain berhenti sebelum membuat UI); penjaga jalan ganda diperpanjang jadi 40 dtk; layar pilih world tanpa teks (huruf gambar) dikenali dari kolom ketiknya
---   * v1.5.40: layar pilih world dikenali lebih longgar (teks "World Name" di placeholder kolom ikut dicek); pesan gagal masuk lebih jelas + daftar kolom/tombol yang terlihat di layar saat lobby tidak terbaca
---   * v1.5.39: penjaga jalan ganda (Auto Execute + queue_on_teleport tidak saling menghancurkan); unduhan salinan lokal T0R_main.lua ditunda 20 dtk supaya tidak bersaing dengan start-up
---   * v1.5.38: jalan ulang lebih kuat (coba ulang unduh 6x, cadangan salinan lokal T0R_main.lua, catatan T0R_boot.log tampil di tab Lain)
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.45"
+local N4TH_VERSION = "1.5.30"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
--- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
-if G.N4TH_Closed then
-    warn("[T-0R] script sedang DITUTUP (tombol X). Untuk membuka lagi: tutup & buka ulang Roblox, atau jalankan getgenv().N4TH_Closed = nil lalu execute lagi.")
-    return
-end
--- v1.5.39: kalau salinan lain baru mulai < 15 dtk lalu dan belum selesai boot (Auto Execute + queue_on_teleport
--- jalan bersamaan), salinan ini dilewati; kalau tidak, yang lama dibersihkan lalu mulai ulang seperti biasa.
-do
-    local prev = G.N4TH_Plant
-    if type(prev) == "table" and not prev.Booted and type(prev.StartedAt) == "number"
-        and os.clock() - prev.StartedAt < 40 then
-        warn("[T-0R] salinan lain masih memuat; salinan ini dilewati")
-        return
-    end
-end
 if G.N4TH_Plant and G.N4TH_Plant.Cleanup then pcall(G.N4TH_Plant.Cleanup) end
 
 local P = {
     Version = N4TH_VERSION,
-    StartedAt = os.clock(),
     UpdateStatus = "Siap",
     Running = false,
     Planted = 0,
@@ -96,10 +67,6 @@ local P = {
         HarvestMs = 350,         -- jeda tiap tanam (minimal 140)
         RespawnRetrySec = 60,  -- seed masih kosong setelah respawn: ulangi respawn tiap sekian detik
         AutoStart = false,
-        AutoResume = true,     -- script dijalankan ulang setelah disconnect: lanjut otomatis dari tahap terakhir
-        AutoReconnect = true,  -- terlempar dari world / di luar world: langsung masuk lagi lalu lanjut
-        ReconnectWorld = "",   -- world tujuan reconnect (kosong = world terakhir yang dimasuki)
-        AntiAfk = true,        -- cegah kick idle Roblox (Player.Idled + ping berkala)
         GroundFilter = true,   -- true = tanam HANYA di atas tanah pilihan di bawah; false = semua tanah padat
         PlantDirt = true,      -- Dirt (termasuk Grass)
         PlantWood = true,      -- Wooden Platform
@@ -110,9 +77,9 @@ local P = {
         RespawnBeforeDrop = true, -- blok penuh (200): respawn dulu, baru jalan ke titik drop (lebih cepat)
         RouteDrop = true,      -- blok penuh (200) saat ambil drop panen: respawn -> drop di titik drop -> lanjut ambil sisanya (ala Auto Route Drop main)
         BreakPhase = true,     -- setelah drop: place + break di grid, isi ulang dari titik drop
-        PlaceMs = 60,          -- jeda setelah tiap place (fase break, minimal 40)
-        BreakMs = 110,         -- jeda tiap pukulan (minimal 90)
-        AfterBreakMs = 30,     -- jeda setelah block pecah
+        PlaceMs = 150,         -- jeda setelah tiap place (fase break, minimal 140)
+        BreakMs = 210,         -- jeda tiap pukulan (minimal 200; server ~0.22 dtk)
+        AfterBreakMs = 120,    -- jeda setelah block pecah
         BreakMaxSec = 3600,    -- batas waktu satu fase break
         AutoCollect = true,    -- collector radius jalan terus (port collectTick/remoteTick n4th-main)
         CollectGems = true,    -- gems (id 112) ikut diambil
@@ -142,26 +109,13 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
 assert(PlayerGui, "[T-0R] PlayerGui tidak ketemu")
 if not game:IsLoaded() then game.Loaded:Wait() end
 do
-    -- v1.5.42: di layar pilih world GameReady tidak pernah menyala, jadi menunggu 30 dtk percuma. Kalau state tersimpan
-    -- sudah punya world (jalan ulang setelah keluar dari world), tunggu maks 8 dtk; data yang belum lengkap tetap
-    -- dicari ulang tiap 2 dtk oleh loop di bagian INIT sampai ketemu.
-    local waitCap = 30
-    pcall(function()
-        if type(isfile) == "function" and type(readfile) == "function" and isfile("T0R_state.json") then
-            local d = game:GetService("HttpService"):JSONDecode(readfile("T0R_state.json"))
-            if type(d) == "table" and type(d.world) == "string" and d.world ~= "" then waitCap = 8 end
-        end
-    end)
     local t0 = os.clock()
-    while alive() and os.clock() - t0 < waitCap do
+    while alive() and os.clock() - t0 < 30 do
         if LocalPlayer:GetAttribute("GameReady") == true and PlayerGui:FindFirstChild("GameGui") then break end
         task.wait(0.25)
     end
     task.wait(0.5)
-    P.Tm = { wait = os.clock() - P.StartedAt }
 end
--- v1.5.41: salinan ini sudah digantikan/dibersihkan salinan lain selama menunggu -> berhenti, jangan bikin UI kedua
-if not alive() then return end
 
 ---------------------------------------------------------------------
 -- CARI DATA & FUNGSI GAME (getgc)
@@ -307,12 +261,6 @@ local function scanGame()
             end
             if not Refs.Net then local o, y = pcall(isNet, v) if o and y then Refs.Net = v end end
             if not Refs.Menu then local o, y = pcall(isMenu, v) if o and y then Refs.Menu = v end end
-            if not Refs.GMenu then
-                local o, y = pcall(function()
-                    return type(rawget(v, "openBackpack")) == "function" and type(rawget(v, "ui")) == "table"
-                end)
-                if o and y then Refs.GMenu = v end -- menu game: enter(nama world) / openPicker (sama dengan n4th-main)
-            end
             local o, n = pcall(itemDbSize, v)
             if o and n > bestN then bestDb, bestN = v, n end
         elseif tv == "function" and (not Refs.SetTile or not Refs.Punch) and v ~= isSetTileFn and v ~= isPunchFn then
@@ -934,7 +882,7 @@ local function walkTo(cx, y, cond)
     return false
 end
 
-local function live() return alive() and P.Running and not P.Reconnecting end
+local function live() return alive() and P.Running end
 
 ---------------------------------------------------------------------
 -- PATHFINDING A* + GERAK ANTAR-TILE
@@ -1545,7 +1493,7 @@ local function plantStep(s, id)
     if not rowY then
         P.Status = "Tidak ada tempat tanam yang terjangkau di world"
         task.wait(1)
-        return "full" -- v1.5.44: step() menyimpan sisa seed di titik seed
+        return
     end
     if not hookInput() then
         P.Status = "WorldMenu.isDown tidak ketemu: tidak bisa berjalan"
@@ -2180,43 +2128,24 @@ local function collectLoop(opts)
 end
 
 local doDrop -- didefinisikan setelah collectHarvest (dipakai siklus route drop)
-local seedPointOk, seedDropList -- didefinisikan di bagian titik drop seed (dipakai collectHarvest)
 
--- Blok dan/atau seed penuh (200) di tengah ambil drop panen (ala Auto Route Drop n4th-main):
--- catat posisi -> respawn -> jalan ke titik drop masing-masing dari spawn (blok -> titik drop blok,
--- seed -> titik drop seed) -> balik ke posisi tadi.
+-- Blok penuh di tengah ambil drop panen (ala Auto Route Drop n4th-main):
+-- catat posisi -> respawn -> jalan ke titik drop dari spawn -> drop semua blok panen -> balik ke posisi tadi.
 -- true = siap lanjut mengambil sisa drop; false = gagal (pakai alur lama: respawn biasa).
-local function routeDropCycle(blockIsFull, seedIsFull)
+local function routeDropCycle()
     local s = playerState()
     if not s or s.dead then return false end
     local rx, ry = startNode(s)
-    if blockIsFull and seedIsFull then
-        P.Status = "Blok & seed penuh (200): respawn, drop di titik masing-masing, lalu lanjut"
-    elseif seedIsFull then
-        P.Status = "Seed penuh (200): respawn, drop di titik seed, lalu lanjut ambil drop panen"
-    else
-        P.Status = "Blok penuh (200): respawn, drop di titik drop, lalu lanjut ambil drop panen"
-    end
+    P.Status = "Blok penuh (200): respawn, drop di titik drop, lalu lanjut ambil drop panen"
     if not respawnAndWait(live) then return false end
     P.Respawns = P.Respawns + 1
     -- bersihkan cache rute / skip (Snap tetap dipertahankan supaya drop lama tidak ikut diambil)
     table.clear(BadEdge) table.clear(CSkip) table.clear(CTry) table.clear(DropFail)
     Reach = nil
     if not live() then return false end
-    if blockIsFull then
-        doDrop(1)
-        if not live() then return false end
-    end
-    if seedIsFull then
-        local sl = seedDropList(200, nil)
-        if #sl > 0 then
-            doDrop(nil, P.SeedPoint, sl)
-            if not live() then return false end
-            P.SeedParked = true -- seed di titik seed diambil lagi nanti untuk ditanam
-        end
-    end
-    if blockIsFull and blockFull(harvestBlocks()) then return false end -- drop gagal, blok masih penuh
-    if seedIsFull and P.SeedsFull() then return false end                 -- drop gagal, seed masih penuh
+    doDrop(1)
+    if not live() then return false end
+    if blockFull(harvestBlocks()) then return false end -- drop gagal, blok masih penuh
     P.Status = "Drop selesai: kembali ke area drop panen"
     if rx and hookInput() then
         MoveCond = live
@@ -2237,7 +2166,7 @@ local function collectHarvest()
     local cycles, tStart = 0, os.clock()
     while live() do
         local ok, result = collectLoop({
-            filter = freshFilter(blocks), full = function() return blockFull(blocks) or P.SeedsFull() end,
+            filter = freshFilter(blocks), full = function() return blockFull(blocks) end,
             maxSec = P.Config.CollectMaxSec or 180, label = "Ambil drop hasil panen",
         })
         if not ok then P.Status = tostring(result) .. "; ambil drop dilewati" return false end
@@ -2246,21 +2175,16 @@ local function collectHarvest()
             return true
         end
         if result ~= "penuh" then return true end -- waktu habis
-        -- blok dan/atau seed penuh: masih ada drop panen yang tertinggal di world?
-        local bf, sf = blockFull(blocks), P.SeedsFull()
-        local nowc = os.clock()
-        local blockOk = P.Config.RouteDrop ~= false and dropPointOk() and nowc >= (P.DropOffUntil or 0)
-        local seedOk = seedPointOk() and nowc >= (P.SeedOffUntil or 0)
-        -- semua yang penuh harus punya titik drop yang siap, kalau tidak langsung respawn (jangan menunggu)
-        local canRoute = (not bf or blockOk) and (not sf or seedOk)
-        local remaining = #matchDrops(freshFilter(blocks), nowc, true)
+        -- blok penuh: masih ada drop panen yang tertinggal di world?
+        local canRoute = P.Config.RouteDrop ~= false and dropPointOk() and os.clock() >= (P.DropOffUntil or 0)
+        local remaining = #matchDrops(freshFilter(blocks), os.clock(), true)
         if not canRoute or remaining == 0 then
-            P.Status = (sf and not bf) and "Seed penuh (200): respawn..." or "Blok penuh (200): respawn..."
+            P.Status = "Blok penuh (200): respawn..."
             return true
         end
         cycles = cycles + 1
         if cycles > 40 or os.clock() - tStart > 1800 then return true end
-        if not routeDropCycle(bf, sf) then
+        if not routeDropCycle() then
             P.Status = "Route drop gagal; lanjut respawn biasa"
             return true
         end
@@ -2331,7 +2255,7 @@ end
 -- TITIK DROP SEED: seed hasil break yang sudah 200 di-drop di titik seed khusus,
 -- lalu setelah fase break selesai seed itu diambil lagi untuk ditanam.
 ---------------------------------------------------------------------
-function seedPointOk()
+local function seedPointOk()
     local d = P.SeedPoint
     return d ~= nil and Refs.World ~= nil and d.world == Refs.World.name
 end
@@ -2351,21 +2275,13 @@ local function relevantSeeds(blockId)
     return ids
 end
 
-function seedDropList(limit, blockId)
+local function seedDropList(limit, blockId)
     local out = {}
     for sid in pairs(relevantSeeds(blockId)) do
         local n = invCount(sid)
         if n >= limit then out[#out + 1] = { id = sid, n = n } end
     end
     return out
-end
-
--- ada seed relevan yang sudah 200 di inventori? (drop seed ditolak game kalau penuh, jadi harus di-drop)
-function P.SeedsFull()
-    for sid in pairs(relevantSeeds(nil)) do
-        if invCount(sid) >= 200 then return true end
-    end
-    return false
 end
 
 -- jumlah seed (relevan) yang tergeletak di titik seed
@@ -2916,7 +2832,7 @@ local function breakRound(blockId, tiles, gf)
                 P.Placed = P.Placed + 1
                 acted = true
                 P.Status = ("Place %s (%d,%d)"):format(itemName(blockId), t.x, t.y)
-                task.wait(max(P.Config.PlaceMs or 60, 40) / 1000)
+                task.wait(max(P.Config.PlaceMs or 250, 140) / 1000)
             end
         end
     end
@@ -2932,7 +2848,7 @@ local function breakRound(blockId, tiles, gf)
             end
         end
     end
-    local gap = max(P.Config.BreakMs or 110, 90) / 1000
+    local gap = max(P.Config.BreakMs or 220, 200) / 1000
     while live() and #active > 0 do
         local a = table.remove(active, 1)
         local key = a.x .. "," .. a.y
@@ -2940,7 +2856,7 @@ local function breakRound(blockId, tiles, gf)
             local placed = PlacedAt[key]
             if placed then
                 local age = os.clock() - placed
-                if age < 0.15 then task.wait(0.15 - age) end -- game abaikan pukulan ke tile yang baru di-place
+                if age < 0.32 then task.wait(0.32 - age) end -- game abaikan pukulan ke tile yang baru di-place
                 PlacedAt[key] = nil
             end
             local cur = playerState()
@@ -2954,8 +2870,8 @@ local function breakRound(blockId, tiles, gf)
                 if fgIdAt(a.x, a.y) ~= a.id then
                     P.Broken = P.Broken + 1
                     P.NeedSweep = true
-                    task.wait((P.Config.AfterBreakMs or 30) / 1000)
-                    forceTakeTiles(tiles, 0.15, true) -- sapu cepat; collector latar yang mengambil sisanya
+                    task.wait((P.Config.AfterBreakMs or 120) / 1000)
+                    forceTakeTiles(tiles, 0.3, true) -- sapu cepat; collector latar yang mengambil sisanya
                 elseif a.n > 60 then
                     BreakSkip[key] = os.clock() + 30
                     P.Status = ("Pukulan tidak memecahkan (%d,%d), dilewati (akses lock?)"):format(a.x, a.y)
@@ -3025,9 +2941,9 @@ end
 -- sekitar titik drop dan berhenti saat karakter sedang men-drop (P.Dropping).
 local function startAutoCollector()
     task.spawn(function()
-        while alive() and P.Running do
+        while live() do
             local ok, err = pcall(function()
-                if P.Reconnecting or P.Config.AutoCollect == false or P.Dropping then return end
+                if P.Config.AutoCollect == false or P.Dropping then return end
                 if not findDropList() then return end
                 local s = playerState()
                 if not s or s.dead then return end
@@ -3164,41 +3080,6 @@ local function dropStockId()
     return nil
 end
 
--- v1.5.44: ada blok hasil panen yang masih tergeletak di titik drop? (mode Auto: seed-nya didaftarkan ke P.Got)
-local function breakStockReady()
-    local stock = dropStockId()
-    if not stock then return false end
-    if not P.Config.SeedId then
-        local it = ItemDB[stock + 1]
-        if type(it) == "table" and it.kind == "seed" and blockOfSeed(stock + 1) == stock then
-            P.Got[stock + 1] = true
-        end
-    end
-    return true
-end
-
--- v1.5.44: tempat tanam sudah penuh tapi seed masih tersisa -> jalan ke titik seed lalu drop semua sisa seed.
--- true kalau seed di inventori sudah habis ter-drop.
-local function parkSeeds()
-    if not seedPointOk() or os.clock() < (P.SeedOffUntil or 0) then return false end
-    local ids = P.Config.SeedId and { P.Config.SeedId } or P.seedList()
-    local items = {}
-    for _, sid in ipairs(ids) do
-        local n = invCount(sid)
-        if n > 0 then items[#items + 1] = { id = sid, n = n } end
-    end
-    if #items == 0 then return false end
-    P.Status = "Tempat tanam penuh: simpan sisa seed di titik seed"
-    doDrop(nil, P.SeedPoint, items)
-    if not live() then return false end
-    if pickSeed() == nil then
-        P.SeedParked = true
-        P.Status = "Sisa seed disimpan di titik seed; menunggu panen"
-        return true
-    end
-    return false
-end
-
 local function step()
     local w = Refs.World
     local s = playerState()
@@ -3262,13 +3143,10 @@ local function step()
         if P.Post == "BREAK" then
             breakPhase()
             if not live() then return end -- dihentikan: Post tetap BREAK, LANJUT meneruskan fase break
-            -- stok masih ada tapi break berhenti (grid tidak bisa dipakai dll): jangan balik break terus-menerus
-            if dropStockId() then P.BreakStockOff = os.clock() + 120 end
             if seedPointOk() and os.clock() >= (P.SeedFetchOffUntil or 0) and seedStockAt() > 0 then
                 fetchSeeds() -- seed hasil break diambil lagi dari titik seed untuk ditanam
                 if not live() then return end
             end
-            P.SeedParked = false
             P.Post = nil
             if live() then
                 if waitSeedsAfterRespawn() then
@@ -3283,28 +3161,12 @@ local function step()
         end
     end
 
-    -- v1.5.44: masih ada blok di titik drop -> lanjutkan break dulu, jangan tanam
-    if P.Phase == "PLANT" and P.Config.BreakPhase and s.grounded and os.clock() >= (P.BreakStockOff or 0)
-        and breakReady() and breakStockReady() then
-        P.Post = "BREAK"
-        P.Status = "Masih ada blok di titik drop: lanjut break dulu, belum tanam"
-        return
-    end
-
     local id = pickSeed()
     if P.Phase == "PLANT" then
         if id then
             emptyDone = false
             if not s.grounded then task.wait(0.05) return end
-            local r = plantStep(s, id)
-            -- v1.5.44: semua tempat tanam penuh & seed masih sisa -> simpan di titik seed
-            if r == "full" and live() then parkSeeds() end
-            return
-        end
-        -- v1.5.44: sisa seed baru saja disimpan di titik seed: jangan diambil lagi, tunggu panen
-        if P.SeedParked then
-            P.Phase = "HARVEST"
-            if not Refs.Trees then findTreeRefs() end
+            plantStep(s, id)
             return
         end
         -- Seed habis: kalau ada stok di titik seed, ambil dulu (lanjut tanam)
@@ -3365,10 +3227,6 @@ local function step()
                 Snap = nil
                 resetCaches()
                 P.Post = P.Config.BreakPhase and "DROP" or nil
-                if not P.Post and P.SeedParked and seedPointOk() and seedStockAt() > 0 then
-                    fetchSeeds() -- fase break mati: seed yang disimpan diambil lagi untuk ditanam
-                end
-                P.SeedParked = false
                 if P.Post then
                     -- langsung jalan ke titik drop; ada / tidaknya seed ditentukan setelah fase break
                     P.Status = "Respawn selesai: jalan ke titik drop"
@@ -3404,7 +3262,6 @@ function P.Start(fresh)
     if fresh or not P.HasState then
         -- dari awal: semua tahap & catatan direset
         P.Phase, P.Post = "PLANT", nil
-        P.SeedParked, P.BreakStockOff = false, 0
         Snap, P.CollectDone, emptyDone = nil, false, false
         P.HarvestMark = P.Harvested
         P.DropOffUntil = 0
@@ -3422,16 +3279,15 @@ function P.Start(fresh)
     startAutoCollector()
     P.LoopActive = true
     task.spawn(function()
-        while alive() and P.Running do
-            if P.Reconnecting then
-                task.wait(0.3) -- reconnect sedang masuk world lagi; tahap terakhir tetap tersimpan
-            else
-                local ok, err = pcall(step)
-                if not ok then
-                    P.Status = "Error: " .. tostring(err):sub(1, 120)
-                    warn("[T-0R] " .. tostring(err))
-                    task.wait(1)
-                end
+        while live() do
+            local ok, err = pcall(step)
+            if not ok then
+                P.Status = "Error: " .. tostring(err):sub(1, 120)
+                warn("[T-0R] " .. tostring(err))
+                P.ErrLog = P.ErrLog or {}
+                P.ErrLog[#P.ErrLog + 1] = ("%s | fase=%s post=%s | %s"):format(os.date("%H:%M:%S"), tostring(P.Phase), tostring(P.Post), tostring(err):sub(1, 200))
+                if #P.ErrLog > 20 then table.remove(P.ErrLog, 1) end
+                task.wait(1)
             end
         end
         releaseInput()
@@ -3447,554 +3303,6 @@ function P.Restart() -- Stop (kalau jalan) lalu mulai dari awal
 end
 
 function P.Stop() P.Running = false end
-
----------------------------------------------------------------------
--- AUTO RECONNECT (dirombak v1.5.33) + ANTI AFK / ANTI DISCONNECT
---   * Terlempar dari world (event WorldClosed) ATAU berada di luar world (nama world kosong): script TIDAK mati,
---     langsung masuk lagi ke world tujuan lewat menu game (tanpa jeda tetap, tanpa batas percobaan, jeda antar
---     percobaan 0.3s -> maks 6s), lalu referensi game dipulihkan dan kerja dilanjutkan dari tahap terakhir.
---   * Anti AFK: Player.Idled + ping berkala tiap 4 menit (kick idle Roblox = 20 menit).
--- Dibungkus fungsi sendiri: file ini sudah mendekati batas 200 local di level atas.
----------------------------------------------------------------------
-do (function()
-    local RJ = { last = "", count = 0, busy = false, status = "-", conns = {} }
-    P.RJ = RJ
-    local AFK = { conns = {}, count = 0, last = os.clock() }
-    P.AFK = AFK
-
-    local function inWorldName()
-        local w = Refs.World
-        local n = w and rawget(w, "name")
-        return type(n) == "string" and n or ""
-    end
-
-    function RJ.target()
-        local t = tostring(P.Config.ReconnectWorld or ""):upper()
-        t = t:gsub("[^A-Z0-9]", "")
-        if t ~= "" then return t end
-        return RJ.last
-    end
-
-    -- ---------- layar pilih world (GUI): kolom "World Name" + tombol "Enter World" ----------
-    local function guiShown(g)
-        local o = g
-        while o and o ~= game do
-            if o:IsA("GuiObject") and not o.Visible then return false end
-            if o:IsA("ScreenGui") and not o.Enabled then return false end
-            o = o.Parent
-        end
-        return true
-    end
-    local function isOwn(d) -- bagian dari UI script ini sendiri: jangan dianggap layar pilih world
-        local o = d
-        while o and o ~= game do
-            if o.Name == "T0RPlant" then return true end
-            o = o.Parent
-        end
-        return false
-    end
-    local function labelText(d)
-        if d:IsA("TextLabel") or d:IsA("TextButton") then return d.Text end
-        if d:IsA("TextBox") then return tostring(d.PlaceholderText or "") .. " " .. tostring(d.Text or "") end
-        return nil
-    end
-    -- ringkasan kolom & tombol yang tampil (untuk diagnosa kalau layar pilih world tidak terbaca)
-    local function lobbyDiag()
-        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if not pg then return "PlayerGui kosong" end
-        local boxes, btns = {}, {}
-        for _, d in ipairs(pg:GetDescendants()) do
-            if not isOwn(d) then
-                if d:IsA("TextBox") and #boxes < 3 and guiShown(d) then
-                    boxes[#boxes + 1] = (d.Name .. "/" .. tostring(d.PlaceholderText or "")):sub(1, 28)
-                elseif d:IsA("TextButton") and #btns < 4 and guiShown(d) then
-                    local t = tostring(d.Text or "")
-                    if t ~= "" then btns[#btns + 1] = t:sub(1, 14) end
-                end
-            end
-        end
-        return ("kolom=[%s] tombol=[%s]"):format(table.concat(boxes, ","), table.concat(btns, ","))
-    end
-    local lobbyCache
-    local function findLobby()
-        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if not pg then return nil end
-        if lobbyCache and lobbyCache.box.Parent and guiShown(lobbyCache.box)
-            and not (lobbyCache.fallback and inWorldName() ~= "") then return lobbyCache end
-        lobbyCache = nil
-        local lbl
-        local all = pg:GetDescendants()
-        for _, d in ipairs(all) do
-            local t = labelText(d)
-            if type(t) == "string" and t:lower():find("world name", 1, true) and guiShown(d) and not isOwn(d) then lbl = d break end
-        end
-        if not lbl then -- cadangan: cari tombol "Enter World" yang tampil
-            for _, d in ipairs(all) do
-                local t = labelText(d)
-                if type(t) == "string" and t:lower():find("enter world", 1, true) and guiShown(d) and not isOwn(d) then lbl = d break end
-            end
-        end
-        if not lbl and inWorldName() == "" then
-            -- v1.5.41: teks layar pilih world bisa berupa huruf gambar (tidak terbaca). Cadangan: satu-satunya kolom ketik
-            -- yang tampil di luar world (bukan UI script ini, bukan kolom chat) dianggap kolom "World Name".
-            for _, d in ipairs(all) do
-                if d:IsA("TextBox") and guiShown(d) and not isOwn(d) then
-                    local chat = tostring(d.PlaceholderText or ""):lower():find("message", 1, true) ~= nil
-                    local o = d
-                    while o and o ~= pg and not chat do
-                        local ln = o.Name:lower()
-                        if ln:find("chat", 1, true) or ln:find("message", 1, true) then chat = true end
-                        o = o.Parent
-                    end
-                    if not chat then
-                        local fb
-                        local root = d.Parent
-                        for _ = 1, 3 do
-                            if not root then break end
-                            for _, b in ipairs(root:GetDescendants()) do
-                                if (b:IsA("TextButton") or b:IsA("ImageButton")) and guiShown(b) then
-                                    local t = b:IsA("TextButton") and b.Text or ""
-                                    for _, c in ipairs(b:GetDescendants()) do
-                                        if c:IsA("TextLabel") then t = t .. " " .. c.Text end
-                                    end
-                                    if t:lower():find("enter", 1, true) then fb = b break end
-                                end
-                            end
-                            if fb then break end
-                            root = root.Parent
-                        end
-                        lobbyCache = { box = d, btn = fb, fallback = true }
-                        return lobbyCache
-                    end
-                end
-            end
-        end
-        if not lbl then return nil end
-        local box, btn
-        local root = lbl.Parent
-        for _ = 1, 4 do
-            if not root then break end
-            for _, d in ipairs(root:GetDescendants()) do
-                if not box and d:IsA("TextBox") and guiShown(d) then box = d end
-                if not btn and (d:IsA("TextButton") or d:IsA("ImageButton")) and guiShown(d) then
-                    local t = d:IsA("TextButton") and d.Text or ""
-                    local own = ""
-                    for _, c in ipairs(d:GetDescendants()) do if c:IsA("TextLabel") then own = own .. " " .. c.Text end end
-                    if (t .. own):lower():find("enter", 1, true) then btn = d end
-                end
-            end
-            if box then break end
-            root = root.Parent
-        end
-        if not box then return nil end
-        lobbyCache = { box = box, btn = btn }
-        return lobbyCache
-    end
-    local function fireSig(sig)
-        local n = 0
-        if type(getconnections) == "function" then
-            local ok, cs = pcall(getconnections, sig)
-            if ok and type(cs) == "table" then
-                for _, c in ipairs(cs) do
-                    if pcall(function() c:Fire() end) then n = n + 1 end
-                end
-            end
-        end
-        return n
-    end
-    local function enterViaGui(name)
-        local lb = findLobby()
-        if not lb then return false, "layar pilih world tidak terbaca" end
-        local box, btn = lb.box, lb.btn
-        pcall(function() box:CaptureFocus() end)
-        box.Text = name
-        task.wait(0.15)
-        local fired = fireSig(box.FocusLost)
-        if type(firesignal) == "function" then
-            pcall(firesignal, box.FocusLost, true)
-        end
-        pcall(function() box:ReleaseFocus(true) end)
-        if btn then
-            task.wait(0.15)
-            if fireSig(btn.MouseButton1Click) + fireSig(btn.Activated) == 0 and type(firesignal) == "function" then
-                pcall(firesignal, btn.MouseButton1Click)
-                pcall(firesignal, btn.Activated)
-            end
-        end
-        local t0 = os.clock()
-        while alive() and os.clock() - t0 < 8 do
-            if not findLobby() or inWorldName() == name then return true end
-            task.wait(0.15)
-        end
-        return false, "klik Enter World tidak berhasil"
-    end
-
-    -- masuk world lewat menu game (sama seperti ketik nama world lalu Enter), port enterWorld n4th-main
-    local function enterViaMenu(name)
-        local w = Refs.World
-        if name == "" then return false, "nama world tidak diketahui" end
-        if not w then return false, "data game belum terbaca (belum di dalam world)" end
-        local oldFg = rawget(w, "fg")
-        local done = false
-        for _, m in ipairs({ Refs.GMenu or false, Refs.Menu or false }) do
-            if m and type(rawget(m, "enter")) == "function" then
-                local ok, res, msg, hopping = pcall(m.enter, name)
-                if not ok then return false, tostring(res) end
-                if hopping == true then return false, tostring(msg), true end
-                if res == false then return false, tostring(msg) end
-                done = true
-                break
-            end
-        end
-        if not done then
-            if type(rawget(w, "enter")) ~= "function" then return false, "fungsi masuk world tidak ketemu" end
-            local ok, res, msg, hopping = pcall(w.enter, name)
-            if not ok then return false, tostring(res) end
-            if hopping == true then return false, tostring(msg), true end
-            if not res then return false, tostring(msg) end
-        end
-        local t0 = os.clock()
-        while alive() and os.clock() - t0 < 8 do
-            if rawget(w, "fg") ~= oldFg or inWorldName() == name then return true end
-            task.wait(0.1)
-        end
-        return false, "world penuh / dikunci / gagal"
-    end
-
-    local function enterWorld(name)
-        local ok1, err1, hop = false, nil, false
-        if findLobby() then
-            -- sedang di layar pilih world: isi kolom & tekan Enter World dulu, menu game sebagai cadangan
-            ok1, err1 = enterViaGui(name)
-            if ok1 then return true end
-        end
-        local ok2, err2, hop2 = enterViaMenu(name)
-        if ok2 then return true end
-        if not findLobby() then
-            return false, tostring(err2 or err1) .. " | lobby tidak terbaca: " .. lobbyDiag(), hop2
-        end
-        local ok3, err3 = enterViaGui(name)
-        if ok3 then return true end
-        return false, tostring(err3 or err2 or err1)
-    end
-
-    -- referensi game basi (tabel World / State / Inventori berganti): cari ulang semuanya
-    local function rescanRefs()
-        pcall(unhookInput)
-        for _, k in ipairs({ "World", "Inv", "State", "Hud", "Gems", "Net", "Menu", "GMenu", "SetTile", "Punch", "Trees" }) do
-            Refs[k] = nil
-        end
-        Drops.list, Drops.update = nil, nil
-        local ok = pcall(scanGame)
-        pcall(findTreeRefs)
-        pcall(findDropList)
-        return ok
-    end
-    RJ.rescan = rescanRefs
-
-    -- karakter hidup, berpijak, dan world sudah bernama
-    local function waitReady(maxSec)
-        local t0 = os.clock()
-        while alive() and os.clock() - t0 < maxSec do
-            local s = playerState()
-            if inWorldName() ~= "" and s and not s.dead and s.grounded then return true end
-            task.wait(0.2)
-        end
-        return false
-    end
-
-    function RJ.rejoin(reason, waitOut)
-        if RJ.busy or P.Config.AutoReconnect == false then return end
-        RJ.busy = true
-        local wasRunning = P.Running
-        if wasRunning then P.Reconnecting = true end -- loop utama & collector jeda; tahap terakhir tetap tersimpan
-        releaseInput()
-        Input.active = false
-        task.spawn(function()
-            local function finish()
-                P.Reconnecting = false
-                RJ.busy = false
-            end
-            if waitOut then -- beri game waktu keluar dari world (animasi pintu), maks 2.5 dtk
-                local t0 = os.clock()
-                while alive() and inWorldName() ~= "" and os.clock() - t0 < 2.5 do task.wait(0.1) end
-            end
-            local target = RJ.target()
-            if target == "" then
-                RJ.status = "World tujuan belum diketahui (isi 'World tujuan' atau masuk world dulu)"
-                finish()
-                return
-            end
-            local try, pause, ok = 0, 0.3, false
-            while alive() and P.Config.AutoReconnect ~= false do
-                try = try + 1
-                RJ.status = ("%s: masuk %s (percobaan %d)"):format(reason, target, try)
-                if wasRunning then P.Status = RJ.status end
-                if inWorldName() == target and playerState() and not findLobby() then ok = true break end
-                local e, err = enterWorld(target)
-                if e then ok = true break end
-                RJ.status = ("Gagal masuk %s: %s (percobaan %d)"):format(target, tostring(err), try)
-                if try == 3 then rescanRefs() end -- mungkin referensi game sudah basi
-                task.wait(pause)
-                pause = math.min(6, pause * 1.6)
-            end
-            if ok then
-                task.wait(0.5)
-                if not waitReady(6) then
-                    rescanRefs()
-                    waitReady(20)
-                end
-                -- pulihkan referensi & cache untuk world yang baru dimasuki
-                pcall(unhookInput)
-                pcall(hookInput) -- bungkus ulang isDown yang sekarang
-                resetCaches()
-                Drops.list, Drops.update = nil, nil
-                pcall(findDropList)
-                if Snap then -- catatan drop lama hanya dipakai kalau uid drop yang sama masih ada
-                    local keep = false
-                    if Snap.world == inWorldName() and Drops.list then
-                        for _, d in ipairs(Drops.list) do
-                            if type(d) == "table" and d.uid ~= nil and Snap.uids[d.uid] then keep = true break end
-                        end
-                    end
-                    if not keep then Snap = nil end
-                end
-                pcall(findTreeRefs)
-                MoveCond = live
-                releaseInput()
-                Input.active = false
-                RJ.count = RJ.count + 1
-                RJ.status = ("Masuk lagi berhasil (%dx): %s"):format(RJ.count, target)
-                if wasRunning then P.Status = "Masuk lagi berhasil; lanjut dari tahap terakhir" end
-            end
-            finish()
-        end)
-    end
-
-    function RJ.onClosed()
-        RJ.rejoin("Terlempar dari world", true)
-    end
-
-    -- pasang pendengar WorldClosed (dipanggil setelah data game terbaca)
-    function RJ.hook()
-        if RJ.hooked then return end
-        local hooked = false
-        local net = Refs.Net
-        if type(net) == "table" and type(net.on) == "function" and type(net.EVENTS) == "table" and net.EVENTS.WorldClosed then
-            -- Net.on hanya MENDENGAR; listener tidak bisa dilepas, jadi dicek alive()
-            hooked = pcall(net.on, "WorldClosed", function() if alive() then RJ.onClosed() end end, function()
-                return inWorldName()
-            end)
-        end
-        if not hooked then
-            local wr = ReplicatedStorage:FindFirstChild("WorldRemotes")
-            local closed = wr and wr:FindFirstChild("WorldClosed")
-            if closed and closed:IsA("RemoteEvent") then
-                RJ.conns[#RJ.conns + 1] = closed.OnClientEvent:Connect(function()
-                    if alive() then RJ.onClosed() end
-                end)
-                hooked = true
-            end
-        end
-        RJ.hooked = hooked
-    end
-
-    -- pengawas: catat world terakhir; kalau di luar world > 1.5 dtk -> masuk lagi
-    task.spawn(function()
-        local outSince
-        while alive() do
-            task.wait(0.5)
-            local n = inWorldName()
-            local lobby = false
-            if not RJ.busy then lobby = findLobby() ~= nil end
-            RJ.dbg = ("world=%s lobby=%s tujuan=%s busy=%s"):format(n ~= "" and n or "-", tostring(lobby),
-                RJ.target() ~= "" and RJ.target() or "-", tostring(RJ.busy))
-            if n ~= "" and not lobby then
-                RJ.last = n
-                outSince = nil
-            elseif (n == "" or lobby) and not RJ.busy and P.Config.AutoReconnect ~= false and RJ.target() ~= "" then
-                outSince = outSince or os.clock()
-                if os.clock() - outSince >= 1.5 then
-                    outSince = nil
-                    RJ.rejoin("Di luar world", false)
-                end
-            else
-                outSince = nil
-            end
-        end
-    end)
-
-    -- ---------- JALAN ULANG OTOMATIS (tanpa executor) ----------
-    -- Kalau game memindahkan kamu ke place lain (lobby) script lama hancur. queue_on_teleport menjalankan
-    -- script lagi di place baru; AutoResume (T0R_state.json) lalu melanjutkan tahap terakhir, dan pengawas di atas
-    -- memasukkan kamu ke world tujuan.
-    do
-        local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
-            or (getgenv and getgenv().queue_on_teleport)
-        RJ.relaunch = "tidak didukung executor"
-        RJ.bootlog = ""
-        pcall(function()
-            if type(readfile) == "function" and type(isfile) == "function" and isfile("T0R_boot.log") then
-                local lines = tostring(readfile("T0R_boot.log")):split("\n")
-                RJ.bootlog = lines[#lines] or ""
-            end
-        end)
-        if type(q) == "function" and not RJ.queued then
-            local code = ([==[
-local URL = "%s"
-local L = {}
-local function log(m)
-    L[#L + 1] = os.date("%%H:%%M:%%S") .. " " .. tostring(m)
-    pcall(writefile, "T0R_boot.log", table.concat(L, "\n"))
-end
-repeat task.wait() until game:IsLoaded()
-log("antrian jalan, menunggu 2 dtk")
-task.wait(2)
-local src
-for i = 1, 6 do
-    local ok, r = pcall(function() return game:HttpGet(URL .. "?t=" .. tostring(os.time())) end)
-    if ok and type(r) == "string" and #r > 1000 then src = r break end
-    log("unduh gagal #" .. i .. ": " .. tostring(r):sub(1, 60))
-    task.wait(2)
-end
-if not src and type(isfile) == "function" and isfile("T0R_main.lua") then
-    local ok, r = pcall(readfile, "T0R_main.lua")
-    if ok and type(r) == "string" and #r > 1000 then src = r log("pakai salinan lokal") end
-end
-if not src then log("tidak ada sumber script") return end
-local f, e = (loadstring or load)(src)
-if not f then log("compile gagal: " .. tostring(e):sub(1, 80)) return end
-log("menjalankan script")
-local ok, err = pcall(f)
-if not ok then log("error: " .. tostring(err):sub(1, 80)) end
-]==]):format(UPDATE_URL)
-            -- salinan lokal sebagai cadangan kalau unduhan gagal
-            task.spawn(function()
-                task.wait(20) -- tunda: jangan bersaing dengan start-up
-                if not alive() then return end
-                local okH, body = pcall(function() return game:HttpGet(UPDATE_URL) end)
-                if okH and type(body) == "string" and #body > 1000 and type(writefile) == "function" then
-                    pcall(writefile, "T0R_main.lua", body)
-                end
-            end)
-            if pcall(q, code) then
-                RJ.queued = true
-                RJ.relaunch = "aktif (jalan ulang otomatis setelah pindah place)"
-            end
-        end
-        -- layar error "disconnected": coba masuk ulang ke place yang sama
-        pcall(function()
-            local GuiService = game:GetService("GuiService")
-            local TeleportService = game:GetService("TeleportService")
-            RJ.conns[#RJ.conns + 1] = GuiService.ErrorMessageChanged:Connect(function(msg)
-                if not alive() or P.Config.AutoReconnect == false or tostring(msg or "") == "" then return end
-                RJ.status = "Disconnect: " .. tostring(msg):sub(1, 60) .. " -> masuk ulang server"
-                task.wait(1.5)
-                for _ = 1, 5 do
-                    if not alive() then return end
-                    local ok = pcall(TeleportService.Teleport, TeleportService, game.PlaceId, LocalPlayer)
-                    if ok then break end
-                    task.wait(3)
-                end
-            end)
-        end)
-    end
-
-    -- ---------- ANTI AFK / ANTI DISCONNECT ----------
-    local VirtualUser = game:GetService("VirtualUser")
-    local function poke()
-        local okPoke = pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton2(Vector2.new())
-        end)
-        if okPoke then AFK.count = AFK.count + 1 end
-        AFK.last = os.clock()
-    end
-    AFK.conns[#AFK.conns + 1] = LocalPlayer.Idled:Connect(function()
-        if alive() and P.Config.AntiAfk ~= false then poke() end
-    end)
-    task.spawn(function() -- cadangan kalau Idled tidak pernah menyala di executor ini
-        while alive() do
-            task.wait(30)
-            if P.Config.AntiAfk ~= false and os.clock() - AFK.last > 240 then poke() end
-        end
-    end)
-end)() end
-
----------------------------------------------------------------------
--- SIMPAN / PULIHKAN STATE (tahan disconnect): file T0R_state.json
--- Disimpan tiap 1.5 dtk saat ada perubahan. Setelah rejoin + script dijalankan ulang (autoexec),
--- titik, grid, setelan, dan tahap terakhir dipulihkan; kalau saat itu sedang berjalan -> lanjut otomatis.
----------------------------------------------------------------------
-local HttpService = game:GetService("HttpService")
-local STATE_FILE = "T0R_state.json"
-
-local function stateSnapshot()
-    local cfg = {}
-    for k, v in pairs(P.Config) do
-        local tv = type(v)
-        if tv == "number" or tv == "boolean" or tv == "string" then cfg[k] = v end
-    end
-    local got = {}
-    for sid in pairs(P.Got) do got[#got + 1] = sid end
-    return {
-        v = 1, running = P.Running and true or false, phase = P.Phase, post = P.Post,
-        collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
-        world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
-        cfg = cfg, got = got, grid = P.Grid, drop = P.DropPoint, seed = P.SeedPoint, brk = P.BreakPoint, title = P.Title,
-        stats = { P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed },
-    }
-end
-
-local lastSaved
-function P.SaveState()
-    if P.NoSave or not P.StateLoaded or type(writefile) ~= "function" then return end
-    local ok, enc = pcall(function() return HttpService:JSONEncode(stateSnapshot()) end)
-    if ok and enc ~= lastSaved and pcall(writefile, STATE_FILE, enc) then lastSaved = enc end
-end
-
-function P.LoadState()
-    if type(readfile) ~= "function" then return false end
-    if type(isfile) == "function" then
-        local okI, has = pcall(isfile, STATE_FILE)
-        if not (okI and has) then return false end
-    end
-    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(STATE_FILE)) end)
-    if not ok or type(data) ~= "table" then return false end
-    if P.RJ and P.RJ.last == "" and type(data.world) == "string" and data.world ~= "" then P.RJ.last = data.world end
-    for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
-        if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
-    end
-    local function pt(x) return type(x) == "table" and type(x.x) == "number" and type(x.y) == "number" and x or nil end
-    P.DropPoint = P.DropPoint or pt(data.drop)
-    P.SeedPoint = P.SeedPoint or pt(data.seed)
-    P.BreakPoint = P.BreakPoint or pt(data.brk)
-    G.N4TH_PlantDrop, G.N4TH_PlantSeed, G.N4TH_PlantBreak = P.DropPoint, P.SeedPoint, P.BreakPoint
-    if type(data.grid) == "table" and next(P.Grid) == nil then
-        for k, v in pairs(data.grid) do P.Grid[k] = v end
-    end
-    for _, sid in ipairs(type(data.got) == "table" and data.got or {}) do P.Got[sid] = true end
-    if type(data.title) == "string" and not P.Title then P.SetTitle(data.title) end
-    local st = type(data.stats) == "table" and data.stats or {}
-    P.Planted, P.Harvested, P.Respawns, P.Dropped = st[1] or 0, st[2] or 0, st[3] or 0, st[4] or 0
-    P.Collected, P.Broken, P.Placed = st[5] or 0, st[6] or 0, st[7] or 0
-    P.HarvestMark = tonumber(data.harvestMark) or P.Harvested
-    if data.hasState and (data.phase == "PLANT" or data.phase == "HARVEST") then
-        P.Phase = data.phase
-        P.Post = (data.post == "DROP" or data.post == "BREAK") and data.post or nil
-        P.CollectDone = data.collectDone and true or false
-        P.HasState = true
-    end
-    return data.running == true
-end
-
-task.spawn(function()
-    while alive() do
-        task.wait(1.5)
-        if not alive() then break end -- salinan lama jangan menimpa file state salinan baru
-        pcall(P.SaveState)
-    end
-end)
 
 ---------------------------------------------------------------------
 -- GITHUB AUTO UPDATE
@@ -4021,7 +3329,6 @@ local function fetchLatestScript()
         return false, "Compile gagal: " .. tostring(compileErr)
     end
     P.UpdateStatus = "Memasang versi " .. remoteVersion .. "..."
-    P.NoSave = true
     P.Stop()
     task.wait(0.15)
     local ran, runErr = pcall(chunk)
@@ -4259,13 +3566,8 @@ RunService:BindToRenderStep("n4thNameFx", Enum.RenderPriority.Last.Value + 1, na
 ---------------------------------------------------------------------
 local Gui
 function P.Cleanup()
-    P.NoSave = true -- salinan yang dibersihkan tidak boleh menulis state lagi (running=false menimpa salinan baru)
     pcall(P.ClearWings)
     P.Running = false
-    P.Reconnecting = false
-    for _, set in ipairs({ P.RJ and P.RJ.conns or {}, P.AFK and P.AFK.conns or {} }) do
-        for _, c in ipairs(set) do pcall(function() c:Disconnect() end) end
-    end
     releaseInput()
     Input.active = false
     unhookInput()
@@ -4276,89 +3578,28 @@ function P.Cleanup()
     if Gui then pcall(function() Gui:Destroy() end) end
 end
 
--- v1.5.43: tutup total. Tidak mengubah P.Config (supaya setelan tidak ikut tersimpan sebagai OFF); G.N4TH_Closed
--- membuat jalan ulang (Auto Execute / queue_on_teleport) berhenti sampai Roblox ditutup.
-function P.Close()
-    G.N4TH_Closed = true
-    P.Stop()
-    pcall(P.SaveState) -- simpan "tidak berjalan" supaya tidak lanjut otomatis nanti
-    P.NoSave = true
-    print("[T-0R] ditutup lewat tombol X")
-    P.Cleanup()
-end
-
--- muat ulang data game (cari ulang World / Inventori / dst) tanpa menghapus apa pun
-function P.Refresh()
-    if P.CacheBusy then return end
-    P.CacheBusy = true
-    task.spawn(function()
-        P.Status = "Refresh: menghentikan proses..."
-        P.Stop()
-        local t0 = os.clock()
-        while P.LoopActive and alive() and os.clock() - t0 < 6 do task.wait(0.1) end
-        P.Status = "Refresh: memuat ulang data game..."
-        if P.RJ and P.RJ.rescan then pcall(P.RJ.rescan) else pcall(scanGame) end
-        pcall(hookInput)
-        resetCaches()
-        if alive() then
-            P.Status = Refs.World and "Refresh selesai. Tekan START" or "Refresh: data game belum lengkap (di layar pilih world?)"
-        end
-        P.CacheBusy = false
-    end)
-end
-
--- hapus cache: file simpanan + semua catatan progres / titik / grid di memori, lalu muat ulang data game.
--- Setelan (toggle, seed pilihan, World tujuan) tidak dihapus.
-function P.ClearCache()
-    if P.CacheBusy then return end
-    P.CacheBusy = true
-    task.spawn(function()
-        P.Status = "Hapus cache: menghentikan proses..."
-        P.Stop()
-        local t0 = os.clock()
-        while P.LoopActive and alive() and os.clock() - t0 < 6 do task.wait(0.1) end
-        local wasNoSave = P.NoSave
-        P.NoSave = true -- jangan menulis ulang file selagi dihapus
-        local removed = 0
-        for _, f in ipairs({ "T0R_state.json", "T0R_main.lua", "T0R_boot.log" }) do
-            pcall(function()
-                if type(isfile) == "function" and not isfile(f) then return end
-                if type(delfile) == "function" then delfile(f)
-                elseif type(writefile) == "function" then writefile(f, "") end
-                removed = removed + 1
-            end)
-        end
-        P.Phase, P.Post, P.HasState = "PLANT", nil, false
-        Snap, P.CollectDone, emptyDone = nil, false, false
-        P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed = 0, 0, 0, 0, 0, 0, 0
-        P.HarvestMark, P.DropOffUntil = 0, 0
-        table.clear(P.Got)
-        table.clear(P.Grid)
-        P.DropPoint, P.SeedPoint, P.BreakPoint = nil, nil, nil
-        G.N4TH_PlantDrop, G.N4TH_PlantSeed, G.N4TH_PlantBreak = nil, nil, nil
-        resetCaches()
-        lastSaved = nil
-        P.NoSave = wasNoSave
-        -- salinan lokal script (cadangan jalan ulang) diunduh lagi di latar belakang
-        task.spawn(function()
-            local okH, body = pcall(function() return game:HttpGet(UPDATE_URL) end)
-            if okH and type(body) == "string" and #body > 1000 and type(writefile) == "function" then
-                pcall(writefile, "T0R_main.lua", body)
-            end
-        end)
-        if P.RJ and P.RJ.rescan then pcall(P.RJ.rescan) end
-        pcall(hookInput)
-        resetCaches()
-        if alive() then
-            P.Status = ("Cache dihapus (%d file) & data direset. Tekan START untuk mulai dari 0"):format(removed)
-        end
-        P.CacheBusy = false
-    end)
-end
-
 ---------------------------------------------------------------------
--- WINGS TAMPILAN
+-- DUMP WINGS: katalog SEMUA wings di game (Legendary dll), termasuk yang tidak ada di backpack
 ---------------------------------------------------------------------
+-- Salin teks ke clipboard: coba semua fungsi clipboard executor yang dikenal.
+-- Hasil: nama fungsi yang berhasil (atau nil), daftar fungsi yang tersedia (untuk diagnosa)
+function P.CopyText(text)
+    local cands = {
+        { "setclipboard", setclipboard }, { "toclipboard", toclipboard }, { "set_clipboard", set_clipboard },
+        { "setrbxclipboard", setrbxclipboard }, { "writeclipboard", writeclipboard },
+        { "Clipboard.set", type(Clipboard) == "table" and Clipboard.set or nil },
+        { "syn.write_clipboard", type(syn) == "table" and syn.write_clipboard or nil },
+    }
+    local have = {}
+    for _, c in ipairs(cands) do
+        if type(c[2]) == "function" then have[#have + 1] = c[1] end
+    end
+    for _, c in ipairs(cands) do
+        if type(c[2]) == "function" and pcall(c[2], text) then return c[1], have end
+    end
+    return nil, have
+end
+
 -- ---------- WINGS TAMPILAN (hanya di layar sendiri) ----------
 -- Cari tabel "equip" karakter di memori: tabel dengan field back = id item slot back (atau 0) dan
 -- field slot lain berisi angka. Wings dipakai dengan mengganti field back di tabel itu (data lokal).
@@ -4449,6 +3690,593 @@ task.spawn(function()
         task.wait(0.1)
     end
 end)
+
+-- ---------- DIAGNOSA: kelemahan / titik rapuh script ----------
+function P.DumpDiag()
+    local out, risks = {}, {}
+    local function add(x) out[#out + 1] = x end
+    local function risk(x) risks[#risks + 1] = x end
+    local function yn(v) return v and "ADA" or "TIDAK ADA" end
+    local function cnt(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+    add("== T-0R DIAGNOSA v" .. N4TH_VERSION .. " ==")
+
+    -- 1. fungsi executor
+    add("[EXECUTOR] fungsi yang dipakai script:")
+    local ex = {
+        { "getgc", getgc_, "tanpa ini SEMUA data game gagal dicari" },
+        { "getconnections", getconnections, "respawn lewat tombol & pencari data pohon cadangan mati" },
+        { "getupvalues", (debug and debug.getupvalues) or getupvalues, "pencari pohon, drop, dan fungsi game mati" },
+        { "getconstants", (debug and debug.getconstants) or getconstants, "pengenal fungsi pukul / SetTile / respawn mati" },
+        { "isexecutorclosure", isexecutorclosure, "SetTile bisa salah mengambil fungsi script sendiri" },
+        { "setclipboard", setclipboard or toclipboard or set_clipboard, "salin dump manual saja" },
+        { "writefile", writefile, "dump tidak tersimpan ke file" },
+        { "gethui", gethui, "UI ditaruh di PlayerGui (bisa terdeteksi game)" },
+        { "loadstring", loadstring or load, "CEK UPDATE tidak jalan" },
+    }
+    for _, e in ipairs(ex) do
+        add(("  %-18s %s"):format(e[1], yn(type(e[2]) == "function")))
+        if type(e[2]) ~= "function" then risk("Executor tidak punya " .. e[1] .. ": " .. e[3]) end
+    end
+
+    -- 2. data game yang berhasil dibaca
+    add("[REFS] data game:")
+    local need = {
+        { "World", "semua fitur mati" }, { "Inv", "tidak bisa menghitung seed / blok" },
+        { "State", "posisi karakter tidak terbaca" }, { "Hud", "jangkauan pukul/bangun pakai nilai bawaan 2.5" },
+        { "Net", "place memakai remote SetTile cadangan" }, { "Menu", "karakter tidak bisa digerakkan (WorldMenu.isDown)" },
+        { "SetTile", "tanam / place memakai jalur cadangan (Net / remote)" }, { "Punch", "panen & fase break mati" },
+        { "Gems", "gems yang diambil tidak ditambahkan ke tampilan" },
+    }
+    for _, n in ipairs(need) do
+        add(("  %-8s %s"):format(n[1], yn(Refs[n[1]] ~= nil)))
+        if Refs[n[1]] == nil then risk("Refs." .. n[1] .. " tidak terbaca: " .. n[2]) end
+    end
+    add("  ItemDB   " .. cnt(ItemDB) .. " item")
+    if cnt(ItemDB) == 0 then risk("ItemDB kosong: semua deteksi seed / blok / wings gagal") end
+    local w = Refs.World
+    if w then add(("  World    %s (%sx%s)"):format(tostring(w.name), tostring(w.w), tostring(w.h))) end
+    if Refs.Trees then
+        local mode = Tree.treeShape(Refs.Trees)
+        add(("  Trees    ADA | mode=%s key=%s | %d entri | bentuk valid=%s"):format(tostring(Tree.mode), tostring(Tree.key), cnt(Refs.Trees), tostring(mode ~= nil)))
+        if not mode and cnt(Refs.Trees) > 0 then risk("Tabel pohon ada tapi bentuknya tidak cocok dengan seed di world: panen bisa melewatkan pohon") end
+    else
+        add("  Trees    TIDAK ADA")
+        risk("Data pohon tidak terbaca: harvest ditahan sampai ketemu (dicoba ulang tiap beberapa detik)")
+    end
+    local dl = false
+    pcall(function() dl = findDropList() end)
+    add(("  Drops    daftar=%s fungsi update=%s jumlah=%d"):format(yn(dl), yn(Drops.update ~= nil), Drops.list and #Drops.list or 0))
+    if not dl then risk("Daftar drop tidak terbaca: auto collect, ambil drop panen, dan isi ulang blok mati") end
+    local rb, rwhy = nil, nil
+    pcall(function() rb, rwhy = findRespawnButton() end)
+    add("  Respawn  " .. (rb and ("tombol ketemu: " .. rb:GetFullName()) or ("TIDAK ADA (" .. tostring(rwhy) .. ")")))
+    if not rb then risk("Tombol Respawn tidak ketemu (isi handler diacak / berubah): respawn memakai cadangan Humanoid yang mungkin tidak berlaku di game ini") end
+
+    -- 3. ketergantungan pada fungsi internal game (rapuh kalau game di-update)
+    add("[GAME] fungsi / field internal game yang dipakai script:")
+    local function dep(owner, ownerName, names)
+        if type(owner) ~= "table" then return end
+        local missing = {}
+        for _, n in ipairs(names) do
+            if rawget(owner, n) == nil then missing[#missing + 1] = n end
+        end
+        add(("  %-6s %s"):format(ownerName, #missing == 0 and "semua ada" or ("HILANG: " .. table.concat(missing, ", "))))
+        if #missing > 0 then risk(ownerName .. " kehilangan " .. table.concat(missing, ", ") .. " (game di-update?): fitur terkait bisa rusak") end
+    end
+    dep(Refs.World, "World", { "tileChanged", "dropList", "dropTaken", "takeDrop", "areas", "builderOk", "fg", "spawn" })
+    dep(Refs.Hud, "Hud", { "punchRange", "handPower", "onDrop" })
+    dep(Refs.Menu, "Menu", { "isDown", "KEYS" })
+
+    -- 4. titik & grid
+    add("[TITIK] titik yang ditandai:")
+    local wn = w and w.name
+    local function pt(name, p)
+        local okw = type(p) == "table" and p.world == wn
+        add(("  %-7s %s"):format(name, type(p) == "table" and (("(%s,%s) dunia=%s%s"):format(tostring(p.x), tostring(p.y), tostring(p.world), okw and "" or "  <- BEDA dunia, tidak dipakai")) or "belum diatur"))
+        if type(p) == "table" and not okw then risk("Titik " .. name .. " milik dunia lain: dilewati di dunia ini") end
+    end
+    pt("drop", P.DropPoint) pt("seed", P.SeedPoint) pt("break", P.BreakPoint)
+    add("  grid tile: " .. cnt(P.Grid))
+    if P.Config.BreakPhase and (type(P.BreakPoint) ~= "table" or cnt(P.Grid) == 0) then
+        risk("Fase break ON tapi posisi break / grid belum diatur: fase break dilewati")
+    end
+    if P.Config.BreakPhase and not P.DropPoint then risk("Fase break ON tapi titik drop belum ditandai: blok penuh tidak di-drop, stok break tidak ada") end
+
+    -- 5. setelan berisiko
+    add("[KONFIG] cek setelan:")
+    local c = P.Config
+    if c.GroundFilter and not (c.PlantDirt or c.PlantWood) then risk("Hanya tanah ON tapi Dirt & Wood OFF: tidak ada tempat tanam") end
+    if (c.DropAt or 0) > 200 then risk("DropAt > 200: tidak akan pernah tercapai (inventori maksimal 200)") end
+    if (c.PlantMs or 250) < 140 then risk("PlantMs < 140: dikunci ke 140 oleh script") end
+    if (c.HarvestMs or 350) < 180 then risk("HarvestMs < 180: dikunci ke 180") end
+    if (c.BreakMs or 210) < 200 then risk("BreakMs < 200: pukulan terlalu cepat diabaikan server") end
+    add(("  SeedId=%s PlantMs=%s HarvestMs=%s PlaceMs=%s BreakMs=%s DropAt=%s CollectRadius=%s"):format(tostring(c.SeedId), tostring(c.PlantMs),
+        tostring(c.HarvestMs), tostring(c.PlaceMs), tostring(c.BreakMs), tostring(c.DropAt), tostring(c.CollectRadius)))
+
+    -- 6. kondisi berjalan
+    add("[RUN] kondisi saat ini:")
+    add(("  Running=%s Phase=%s Post=%s Status=%s"):format(tostring(P.Running), tostring(P.Phase), tostring(P.Post), tostring(P.Status)))
+    add(("  Tanam=%d Panen=%d Respawn=%d Diambil=%d CollectGagal=%d"):format(P.Planted, P.Harvested, P.Respawns, P.Collected, P.CollectFail or 0))
+    add(("  cache: BadEdge=%d Skip=%d HSkip=%d CSkip=%d DropFail=%d BreakSkip=%d"):format(cnt(BadEdge), cnt(Skip), cnt(HSkip), cnt(CSkip), cnt(DropFail), cnt(BreakSkip)))
+    if cnt(BadEdge) > 300 then risk("BadEdge sangat besar: banyak langkah gerak gagal, pathfinding mungkin buntu (coba MULAI DARI AWAL)") end
+    if P.CollectInfo then add("  collect terakhir gagal: " .. tostring(P.CollectInfo)) end
+    if (P.CollectFail or 0) > 50 then risk("Collect gagal berkali-kali: server menolak remote ambil drop, collector hanya mengandalkan sentuhan badan") end
+
+    -- 7. log error
+    add("[ERROR] error loop utama (terbaru di bawah):")
+    if P.ErrLog and #P.ErrLog > 0 then
+        for _, e in ipairs(P.ErrLog) do add("  " .. e) end
+        risk(#P.ErrLog .. " error tercatat di loop utama (lihat [ERROR])")
+    else
+        add("  (tidak ada)")
+    end
+
+    -- 8. titik rapuh bawaan desain script
+    add("[DESAIN] titik rapuh bawaan (tidak berubah oleh setelan):")
+    for _, x in ipairs({
+        "Semua data dicari lewat getgc + bentuk tabel (heuristik); update game yang mengubah bentuknya membuat Refs.* gagal terbaca.",
+        "Pengenal fungsi pukul / SetTile / respawn memakai teks konstanta fungsi; kalau diacak, fitur terkait mati tanpa error jelas.",
+        "Pencari data pohon bergantung pada upvalue World.tileChanged; ada 3 cadangan, tapi world tanpa pohon sulit divalidasi.",
+        "Tombol dan gerak lewat WorldMenu.isDown; bila game memakai input lain, karakter tidak bergerak.",
+        "Titik drop / seed / break disimpan per nama dunia; pindah dunia membuatnya tidak dipakai.",
+        "UI ditaruh di PlayerGui bila executor tanpa gethui, sehingga bisa terlihat oleh script game.",
+        "Pukulan / tanam / ambil drop memakai ritme tetap; server dengan batas rate bisa menolak sebagian aksi.",
+        "Scan getgc berat dan berulang di tiap DUMP / DETEKSI; di perangkat lemah bisa membuat game tersendat.",
+    }) do add("  - " .. x) end
+
+    -- ringkasan
+    add("[RINGKASAN] " .. #risks .. " temuan:")
+    if #risks == 0 then add("  (tidak ada masalah terdeteksi)") end
+    for i, r in ipairs(risks) do add(("  %d. %s"):format(i, r)) end
+
+    local text = table.concat(out, "\n")
+    for _, line in ipairs(out) do print(line) end
+    P.DumpText = text
+    local copied, have = P.CopyText(text)
+    P.ClipHave = #have > 0 and table.concat(have, ", ") or "tidak ada"
+    local saved = nil
+    if type(writefile) == "function" and pcall(writefile, "T0R_diagnosa.txt", text) then saved = "T0R_diagnosa.txt" end
+    P.DumpFile = saved
+    return #out, copied, saved, #risks
+end
+
+function P.DumpItems()
+    local WING_PATS = { "wing", "sayap" }
+    local COSM_PATS = { "cosmetic", "outfit", "skin", "wear", "equip", "shop", "store", "market", "gacha", "crate", "rarity", "legend", "unlock", "collection" }
+    local function hasPat(str, pats)
+        if type(str) ~= "string" or str == "" then return false end
+        str = str:lower()
+        for _, p in ipairs(pats) do
+            if str:find(p, 1, true) then return true end
+        end
+        return false
+    end
+
+    local function describeObj(o)
+        local t = o.ClassName .. " '" .. o.Name .. "'"
+        if o:IsA("GuiObject") then t = t .. " vis=" .. tostring(o.Visible) end
+        if o:IsA("TextLabel") or o:IsA("TextButton") then t = t .. (" text=%q"):format(o.Text) end
+        if o:IsA("ImageLabel") or o:IsA("ImageButton") then t = t .. " img=" .. tostring(o.Image):sub(1, 60) end
+        return t
+    end
+
+    -- satu tabel jadi teks: field sederhana (angka/teks/boolean), tabel diringkas
+    local function itemFields(it, cap)
+        local parts, n, keys = {}, 0, {}
+        for k in pairs(it) do keys[#keys + 1] = k end
+        table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+        for _, k in ipairs(keys) do
+            n = n + 1
+            if n > (cap or 24) then parts[#parts + 1] = "..." break end
+            local v = it[k]
+            local tv = type(v)
+            if tv == "table" then
+                local c = 0
+                for _ in pairs(v) do c = c + 1 end
+                parts[#parts + 1] = tostring(k) .. "={" .. c .. " isi}"
+            elseif tv == "string" or tv == "number" or tv == "boolean" then
+                parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+            else
+                parts[#parts + 1] = tostring(k) .. "<" .. tv .. ">"
+            end
+        end
+        return table.concat(parts, ", ")
+    end
+
+    local function itemHasWing(it)
+        for k, v in pairs(it) do
+            if hasPat(tostring(k), WING_PATS) or (type(v) == "string" and hasPat(v, WING_PATS)) then return true end
+        end
+        return false
+    end
+
+    local out = {}
+    local function add(s) out[#out + 1] = s end
+    add("== T-0R WINGS DUMP v" .. N4TH_VERSION .. " ==")
+
+    -- id yang ada di backpack (untuk menandai: ADA / TIDAK ADA di backpack)
+    local owned = {}
+    if Refs.Inv and type(rawget(Refs.Inv, "slots")) == "table" then
+        for _, slot in pairs(rawget(Refs.Inv, "slots")) do
+            if type(slot) == "table" and type(slot.id) == "number" then owned[slot.id] = slot.n or true end
+        end
+    end
+    local function ownMark(id) return owned[id] and ("ADA di backpack x" .. tostring(owned[id])) or "tidak di backpack" end
+
+    -- 1. semua item di ItemDB yang berbau wings (ItemDB kosong = scan awal belum dapat: coba scan ulang)
+    if next(ItemDB) == nil then pcall(scanGame) end
+    local ids = {}
+    for id, it in pairs(ItemDB) do
+        if type(id) == "number" and type(it) == "table" then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    add("[DB] total item di ItemDB: " .. #ids)
+    local wingIds, wingKinds, wingSlots = {}, {}, {}
+    add("[WINGS] item wings di ItemDB:")
+    for _, id in ipairs(ids) do
+        local it = ItemDB[id]
+        if itemHasWing(it) then
+            wingIds[#wingIds + 1] = id
+            local k = rawget(it, "kind")
+            if k ~= nil then wingKinds[tostring(k)] = true end
+            for _, f in ipairs({ "slot", "category", "type", "group", "part" }) do
+                local v = rawget(it, f)
+                if type(v) == "string" or type(v) == "number" then wingSlots[f .. "=" .. tostring(v)] = true end
+            end
+            if #wingIds <= 80 then
+                add(("  [%d] %s | %s | %s"):format(id, tostring(rawget(it, "name")), ownMark(id), itemFields(it, 30)))
+            end
+        end
+    end
+    if #wingIds == 0 then add("  (tidak ada item ber-nama/field wings di ItemDB)") end
+    if #wingIds > 80 then add("  ... total " .. #wingIds .. " item wings (80 pertama ditampilkan)") end
+
+    -- 2. kalau wings punya kind/slot sendiri, tampilkan SEMUA item sekategori
+    --    (wings Legendary bisa saja tidak bernama "wing", tapi kind/slot-nya sama)
+    local shownKind = {}
+    for kind in pairs(wingKinds) do
+        if kind ~= "seed" and kind ~= "nil" then
+            add("[KIND] semua item dengan kind='" .. kind .. "':")
+            local c = 0
+            for _, id in ipairs(ids) do
+                local it = ItemDB[id]
+                if tostring(rawget(it, "kind")) == kind then
+                    c = c + 1
+                    if c > 60 then add("  ...") break end
+                    shownKind[id] = true
+                    add(("  [%d] %s | %s | %s"):format(id, tostring(rawget(it, "name")), ownMark(id), itemFields(it, 24)))
+                end
+            end
+        end
+    end
+    for slotKey in pairs(wingSlots) do
+        local f, v = slotKey:match("^(.-)=(.*)$")
+        add("[SLOT] semua item dengan " .. slotKey .. ":")
+        local c = 0
+        for _, id in ipairs(ids) do
+            local it = ItemDB[id]
+            if tostring(rawget(it, f)) == v and not shownKind[id] then
+                c = c + 1
+                if c > 60 then add("  ...") break end
+                add(("  [%d] %s | %s | %s"):format(id, tostring(rawget(it, "name")), ownMark(id), itemFields(it, 24)))
+            end
+        end
+    end
+
+    -- 3. item ber-rarity / legendary di ItemDB (kalau ada field rarity)
+    add("[RARITY] item dengan field rarity/tier berisi legend:")
+    do
+        local c = 0
+        for _, id in ipairs(ids) do
+            local it = ItemDB[id]
+            for k, v in pairs(it) do
+                local lk = tostring(k):lower()
+                if (lk == "rarity" or lk == "tier" or lk == "grade" or lk == "quality") and tostring(v):lower():find("legend", 1, true) then
+                    c = c + 1
+                    if c <= 40 then
+                        add(("  [%d] %s | %s | %s"):format(id, tostring(rawget(it, "name")), ownMark(id), itemFields(it, 24)))
+                    end
+                    break
+                end
+            end
+        end
+        if c == 0 then add("  (tidak ada)") elseif c > 40 then add("  ... total " .. c) end
+    end
+
+    -- 4. state karakter + atribut pemain (wings yang sedang dipakai biasanya tersimpan di sini)
+    add("[STATE] field state karakter:")
+    do
+        local s = playerState()
+        add("  " .. (s and itemFields(s, 40) or "(state tidak terbaca)"))
+    end
+    add("[ATTR] semua atribut LocalPlayer:")
+    do
+        local an = 0
+        for k, v in pairs(LocalPlayer:GetAttributes()) do
+            an = an + 1
+            if an > 60 then add("  ...") break end
+            add("  " .. tostring(k) .. " = " .. tostring(v))
+        end
+        if an == 0 then add("  (tidak ada)") end
+    end
+
+    -- 5. folder / config / remote di ReplicatedStorage & PlayerGui (katalog wings, shop, equip)
+    add("[RS] objek berbau wings / cosmetic / shop / equip di ReplicatedStorage & PlayerGui:")
+    do
+        local rsFound, n = 0, 0
+        local function scan(root)
+            for _, o in ipairs(root:GetDescendants()) do
+                n = n + 1
+                if n % 500 == 0 then task.wait() end
+                if o.Name ~= "Tiles" and rsFound < 80 and not o.Name:match("^Skin%d+$") and not o.Name:match("^RoleSkin_")
+                    and (hasPat(o.Name, WING_PATS) or hasPat(o.Name, COSM_PATS)) then
+                    rsFound = rsFound + 1
+                    add("  " .. o:GetFullName() .. " | " .. o.ClassName)
+                end
+            end
+        end
+        scan(ReplicatedStorage)
+        scan(PlayerGui)
+        if rsFound == 0 then add("  (tidak ada)") end
+    end
+    add("[REMOTE] semua RemoteEvent/RemoteFunction di ReplicatedStorage:")
+    do
+        local rc = 0
+        for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
+            if o:IsA("RemoteEvent") or o:IsA("RemoteFunction") then
+                rc = rc + 1
+                if rc <= 20 then add("  " .. o:GetFullName() .. " | " .. o.ClassName) end
+            end
+        end
+        add("  total remote: " .. rc .. " (nama diacak; 20 pertama ditampilkan)")
+    end
+    -- isi Configuration/Folder bernama wing/cosmetic (nilai child + atribut)
+    do
+        local function dumpConfig(o)
+            add("[CFG] " .. o:GetFullName() .. " (" .. o.ClassName .. ", " .. #o:GetChildren() .. " anak)")
+            local n = 0
+            for _, c in ipairs(o:GetChildren()) do
+                n = n + 1
+                if n > 60 then add("  ...") break end
+                local v = ""
+                pcall(function() v = " = " .. tostring(c.Value) end)
+                add("  " .. c.ClassName .. " '" .. c.Name .. "'" .. v)
+            end
+            local an = 0
+            for k, v in pairs(o:GetAttributes()) do
+                an = an + 1
+                if an > 40 then add("  ...") break end
+                add("  attr " .. tostring(k) .. " = " .. tostring(v))
+            end
+        end
+        local cfgDone = 0
+        for _, o in ipairs(ReplicatedStorage:GetChildren()) do
+            if cfgDone < 6 and (o:IsA("Configuration") or o:IsA("Folder")) and (hasPat(o.Name, WING_PATS) or hasPat(o.Name, COSM_PATS)) then
+                cfgDone = cfgDone + 1
+                dumpConfig(o)
+            end
+        end
+    end
+
+    -- 6. elemen GUI berbau wings (nama / teks), lewati Tiles & GUI script ini
+    add("[GUI] elemen wings:")
+    do
+        local gfound = 0
+        local function walk(o, depth)
+            if depth > 12 or gfound >= 50 then return end
+            for _, c in ipairs(o:GetChildren()) do
+                if c.Name ~= "Tiles" and c ~= Gui then
+                    local hit = hasPat(c.Name, WING_PATS)
+                    if not hit and (c:IsA("TextLabel") or c:IsA("TextButton")) then hit = hasPat(c.Text, WING_PATS) end
+                    if hit and gfound < 50 then
+                        gfound = gfound + 1
+                        add("  " .. c:GetFullName() .. " | " .. describeObj(c))
+                    end
+                    walk(c, depth + 1)
+                end
+            end
+        end
+        walk(PlayerGui, 0)
+        if gfound == 0 then add("  (tidak ada)") end
+    end
+
+    -- 6b. isi panel MenuGui yang berkaitan dengan wings (teks, gambar, atribut tiap elemen)
+    local panelRoots = {}
+    do
+        local mg = PlayerGui:FindFirstChild("MenuGui")
+        add("[PANEL] isi panel wings / legendary / gacha / store (MenuGui):")
+        for _, pname in ipairs({ "WingsPanel", "LegendaryWizard", "Gacha", "Store" }) do
+            local root = mg and mg:FindFirstChild(pname)
+            if not root then
+                add("  == " .. pname .. ": tidak ada ==")
+            else
+                panelRoots[#panelRoots + 1] = root
+                local desc = root:GetDescendants()
+                add(("  == %s (%d turunan, vis=%s) =="):format(pname, #desc, tostring(root.Visible)))
+                local shown = 0
+                for _, o in ipairs(desc) do
+                    if shown >= 100 then add("  ...") break end
+                    local img = (o:IsA("ImageLabel") or o:IsA("ImageButton")) and tostring(o.Image) ~= ""
+                    if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") or o:IsA("ValueBase") or img then
+                        shown = shown + 1
+                        local extra = ""
+                        for k, v in pairs(o:GetAttributes()) do extra = extra .. " @" .. tostring(k) .. "=" .. tostring(v) end
+                        local val = ""
+                        if o:IsA("ValueBase") then pcall(function() val = " value=" .. tostring(o.Value) end) end
+                        add("  " .. o:GetFullName():gsub("^.-MenuGui%.", "") .. " | " .. describeObj(o) .. val .. extra)
+                    end
+                end
+            end
+        end
+    end
+
+    -- 6c. handler tombol di panel itu: konstanta teks + upvalue (tabel katalog wings, remote equip / beli)
+    add("[HANDLER] handler tombol di panel wings / legendary / gacha / store:")
+    do
+        local function tblSummary(t, cap)
+            local parts, n = {}, 0
+            for k, v in pairs(t) do
+                n = n + 1
+                if n > cap then parts[#parts + 1] = "..." break end
+                local tv = typeof(v)
+                if tv == "table" then
+                    local c = 0
+                    for _ in pairs(v) do c = c + 1 end
+                    parts[#parts + 1] = tostring(k) .. "={" .. c .. "}"
+                elseif tv == "Instance" then
+                    parts[#parts + 1] = tostring(k) .. "=<" .. v:GetFullName() .. ">"
+                elseif tv == "string" or tv == "number" or tv == "boolean" then
+                    parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+                else
+                    parts[#parts + 1] = tostring(k) .. "<" .. tv .. ">"
+                end
+            end
+            return table.concat(parts, ", ")
+        end
+        local function strConsts(fn, cap)
+            local cl = {}
+            for _, c in pairs(consts(fn)) do
+                if type(c) == "string" then
+                    cl[#cl + 1] = c
+                    if #cl >= cap then break end
+                end
+            end
+            return table.concat(cl, ", ")
+        end
+        if type(getconnections) ~= "function" then
+            add("  (getconnections tidak tersedia)")
+        else
+            local nBtn, nLines = 0, 0
+            for _, root in ipairs(panelRoots) do
+                for _, o in ipairs(root:GetDescendants()) do
+                    if nBtn >= 25 or nLines >= 150 then break end
+                    if o:IsA("GuiButton") then
+                        for _, sigName in ipairs({ "Activated", "MouseButton1Click" }) do
+                            local okS, sig = pcall(function() return o[sigName] end)
+                            local okC, conns = false, nil
+                            if okS and sig then okC, conns = pcall(getconnections, sig) end
+                            if okC and type(conns) == "table" and #conns > 0 then
+                                nBtn = nBtn + 1
+                                add("  [" .. o:GetFullName():gsub("^.-MenuGui%.", "") .. "] " .. sigName .. " (" .. #conns .. " koneksi)")
+                                for ci, c in ipairs(conns) do
+                                    if ci > 2 then break end
+                                    local fn = connFunction(c)
+                                    if fn then
+                                        pcall(function()
+                                            add("    konstanta: " .. strConsts(fn, 30))
+                                            nLines = nLines + 1
+                                            for uk, u in pairs(upvalues(fn)) do
+                                                local tu = typeof(u)
+                                                if tu == "table" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] tabel: " .. tblSummary(u, 25))
+                                                elseif tu == "Instance" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] " .. u:GetFullName())
+                                                elseif tu == "function" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] fungsi, konstanta: " .. strConsts(u, 15))
+                                                elseif tu == "string" or tu == "number" or tu == "boolean" then
+                                                    add("    upvalue[" .. tostring(uk) .. "] " .. tostring(u))
+                                                end
+                                                nLines = nLines + 1
+                                                if nLines >= 150 then break end
+                                            end
+                                        end)
+                                    end
+                                end
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+            if nBtn == 0 then add("  (tidak ada koneksi tombol terbaca)") end
+        end
+    end
+
+    -- 7. memori: tabel data yang memuat teks/kunci wings (daftar cosmetic, shop, equip) + fungsi yang menyebut wings
+    add("[GC] tabel data berisi wings:")
+    local gcFound, fnFound = 0, 0
+    local fnLines = {}
+    if getgc_ then
+        local okGc, gc = pcall(getgc_, true)
+        if okGc and type(gc) == "table" then
+            for i, v in ipairs(gc) do
+                if i % 2000 == 0 then task.wait() end
+                local tv = type(v)
+                if tv == "table" and v ~= ItemDB and gcFound < 15 then
+                    pcall(function()
+                        local hits, seen = {}, 0
+                        for k, val in pairs(v) do
+                            seen = seen + 1
+                            if seen > 120 then break end
+                            if (type(k) == "string" and hasPat(k, WING_PATS)) or (type(val) == "string" and hasPat(val, WING_PATS)) then
+                                hits[#hits + 1] = tostring(k) .. "=" .. (type(val) == "table" and "{tabel}" or tostring(val))
+                            end
+                        end
+                        if #hits > 0 then
+                            gcFound = gcFound + 1
+                            add("  tabel #" .. gcFound .. ": " .. table.concat(hits, ", "))
+                            local ctx, cn = {}, 0
+                            for k, val in pairs(v) do
+                                if type(val) == "string" or type(val) == "number" or type(val) == "boolean" then
+                                    cn = cn + 1
+                                    if cn > 50 then break end
+                                    ctx[#ctx + 1] = tostring(k) .. "=" .. tostring(val)
+                                end
+                            end
+                            add("    isi: " .. table.concat(ctx, ", "))
+                        end
+                    end)
+                elseif tv == "function" and fnFound < 15 then
+                    pcall(function()
+                        local cs = consts(v)
+                        local hit
+                        for _, c in pairs(cs) do
+                            if type(c) == "string" and hasPat(c, WING_PATS) then hit = c break end
+                        end
+                        if hit then
+                            fnFound = fnFound + 1
+                            local nm = "?"
+                            if debug and debug.info then
+                                local okN, r = pcall(debug.info, v, "n")
+                                if okN and r and r ~= "" then nm = r end
+                            end
+                            local cl = {}
+                            for _, c in pairs(cs) do
+                                if type(c) == "string" then
+                                    cl[#cl + 1] = c
+                                    if #cl >= 25 then break end
+                                end
+                            end
+                            fnLines[#fnLines + 1] = ("  fungsi #%d '%s' menyebut '%s' | konstanta: %s"):format(fnFound, nm, hit, table.concat(cl, ", "))
+                        end
+                    end)
+                end
+                if gcFound >= 15 and fnFound >= 15 then break end
+            end
+        end
+    else
+        add("  (getgc tidak tersedia)")
+    end
+    if gcFound == 0 then add("  (tidak ada)") end
+    add("[GC] fungsi yang menyebut wings (kandidat fungsi equip / beli):")
+    if #fnLines == 0 then add("  (tidak ada)") end
+    for _, l in ipairs(fnLines) do add(l) end
+
+    local text = table.concat(out, "\n")
+    for _, line in ipairs(out) do print(line) end
+    -- salin ke clipboard (cadangan: teks dipotong bila terlalu besar) + simpan ke file + simpan untuk jendela dump
+    P.DumpText = text
+    local copied, have = P.CopyText(text)
+    if not copied and #text > 100000 then copied, have = P.CopyText(text:sub(1, 100000) .. "\n...(dipotong)") end
+    P.ClipHave = #have > 0 and table.concat(have, ", ") or "tidak ada"
+    local saved = nil
+    if type(writefile) == "function" then
+        local fname = "T0R_wings_dump.txt"
+        if pcall(writefile, fname, text) then saved = fname end
+    end
+    P.DumpFile = saved
+    return #out, copied, saved
+end
 
 local function buildUI()
     local parent = (type(gethui) == "function" and gethui()) or PlayerGui
@@ -4802,6 +4630,7 @@ local function buildUI()
             else
                 wInfo.Text = tostring(rep)
             end
+            if P.OpenViewer and rep then pcall(P.OpenViewer, tostring(rep)) end
             b.Text = "DETEKSI"
             b:SetAttribute("Busy", false)
         end)
@@ -4816,104 +4645,147 @@ local function buildUI()
     -- TAB LAIN (update & dump)
     ---------------------------------------------------------------
     local pO = pages.Lain
-    button(pO, "CEK UPDATE", 0, 0, 96, 30, C.accent, function(b)
+    button(pO, "CEK UPDATE (GITHUB)", 0, 0, IW, 30, C.accent, function(b)
         if b:GetAttribute("Busy") then return end
         b:SetAttribute("Busy", true)
-        b.Text = "CEK..."
+        b.Text = "MEMERIKSA..."
         P.UpdateStatus = "Memeriksa GitHub..."
         task.spawn(function()
             local okUpdate, message, restarted = fetchLatestScript()
             if not restarted then
                 P.UpdateStatus = message
-                b.Text = "CEK UPDATE"
+                b.Text = "CEK UPDATE (GITHUB)"
                 b:SetAttribute("Busy", false)
             end
             if not okUpdate then warn("[T-0R] " .. tostring(message)) end
         end)
     end)
-    do -- v1.5.43: REFRESH + HAPUS CACHE (hapus: ketuk dua kali dalam 3 dtk)
-        local rf = button(pO, "REFRESH", 100, 0, 76, 30, C.card2, function() P.Refresh() end)
-        rf.TextSize = 10
-        local armed, hb = false, nil
-        local idle = Color3.fromRGB(150, 60, 60)
-        hb = button(pO, "HAPUS CACHE", 180, 0, 80, 30, idle, function()
-            if armed then
-                armed = false
-                hb.Text = "HAPUS CACHE"
-                hb.BackgroundColor3 = idle
-                P.ClearCache()
-                return
+    button(pO, "DUMP WINGS", 0, 36, IW, 30, C.card2, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MENCARI..."
+        task.spawn(function()
+            local ok, lines, copied, saved = pcall(P.DumpItems)
+            if ok then
+                local where = {}
+                if copied then where[#where + 1] = "clipboard via " .. copied end
+                if saved then where[#where + 1] = "file " .. saved end
+                if #where == 0 then where[1] = "clipboard gagal (ada: " .. tostring(P.ClipHave) .. "), salin manual dari jendela dump" end
+                P.UpdateStatus = ("Dump %d baris: %s"):format(lines, table.concat(where, " + "))
+                if P.OpenViewer and P.DumpText then pcall(P.OpenViewer, P.DumpText) end
+            else
+                P.UpdateStatus = "Dump gagal: " .. tostring(lines)
+                warn("[T-0R] dump: " .. tostring(lines))
             end
-            armed = true
-            hb.Text = "YAKIN?"
-            hb.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
-            task.delay(3, function()
-                if armed and hb.Parent then
-                    armed = false
-                    hb.Text = "HAPUS CACHE"
-                    hb.BackgroundColor3 = idle
-                end
-            end)
+            b.Text = "DUMP WINGS"
+            b:SetAttribute("Busy", false)
         end)
-        hb.TextSize = 10
-    end
-    do
-        local rb
-        local function paintResume()
-            local on = P.Config.AutoResume ~= false
-            rb.Text = "Lanjut otomatis setelah rejoin: " .. (on and "ON" or "OFF")
-            rb.BackgroundColor3 = on and C.accent or C.off
-        end
-        rb = button(pO, "", 0, 88, IW, 28, C.accent, function()
-            P.Config.AutoResume = not (P.Config.AutoResume ~= false)
-            paintResume()
-        end)
-        rb.TextSize = 11
-        paintResume()
-    end
-    local rjLbl
-    do
-        local function toggleBtn(y, getOn, setOn, onText, offText)
-            local tb
-            local function paint()
-                local on = getOn()
-                tb.Text = on and onText or offText
-                tb.BackgroundColor3 = on and C.accent or C.off
+    end)
+    button(pO, "DUMP DIAGNOSA", 0, 72, IW, 30, C.card2, function(b)
+        if b:GetAttribute("Busy") then return end
+        b:SetAttribute("Busy", true)
+        b.Text = "MEMERIKSA..."
+        task.spawn(function()
+            local ok, lines, copied, saved, nrisk = pcall(P.DumpDiag)
+            if ok then
+                P.UpdateStatus = ("Diagnosa: %d temuan | %s"):format(nrisk or 0, copied and ("clipboard via " .. copied) or "clipboard gagal, salin manual dari jendela")
+                if P.OpenViewer and P.DumpText then pcall(P.OpenViewer, P.DumpText) end
+            else
+                P.UpdateStatus = "Diagnosa gagal: " .. tostring(lines)
+                warn("[T-0R] diagnosa: " .. tostring(lines))
             end
-            tb = button(pO, "", 0, y, IW, 28, C.accent, function()
-                setOn(not getOn())
-                paint()
-            end)
-            tb.TextSize = 11
-            paint()
-        end
-        toggleBtn(122, function() return P.Config.AutoReconnect ~= false end, function(v) P.Config.AutoReconnect = v end,
-            "Auto Reconnect (terlempar / di luar world): ON", "Auto Reconnect (terlempar / di luar world): OFF")
-        toggleBtn(156, function() return P.Config.AntiAfk ~= false end, function(v) P.Config.AntiAfk = v end,
-            "Anti AFK / Anti Disconnect: ON", "Anti AFK / Anti Disconnect: OFF")
-        local wbox = new("TextBox", {
-            BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 190), Size = UDim2.fromOffset(IW, 28),
-            Text = tostring(P.Config.ReconnectWorld or ""), PlaceholderText = "World tujuan (kosong = world terakhir)",
-            PlaceholderColor3 = C.sub, ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 12,
-            TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
-        }, pO)
-        round(wbox, 8)
-        new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, wbox)
-        wbox.FocusLost:Connect(function()
-            local t = tostring(wbox.Text or ""):upper()
-            t = t:gsub("[^A-Z0-9]", "")
-            P.Config.ReconnectWorld = t
-            wbox.Text = t
+            b.Text = "DUMP DIAGNOSA"
+            b:SetAttribute("Busy", false)
         end)
-        rjLbl = note(pO, "-", 218, 54)
-    end
-    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(IW, 42) }, pO)
+    end)
+    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 108), Size = UDim2.fromOffset(IW, 52) }, pO)
     round(updCard, 8)
     local updLbl = new("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 34), Text = "-",
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 44), Text = "-",
         TextSize = 11, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, updCard)
+    note(pO, "T-0R Auto Plant v" .. N4TH_VERSION .. "\nWatermark & title hanya tampil di layarmu, pemain lain tetap melihat nama asli.", 168, 50)
+
+    ---------------------------------------------------------------
+    -- JENDELA HASIL DUMP: teks bisa dipilih & disalin manual, per halaman; tombol salin ulang
+    ---------------------------------------------------------------
+    do
+        local vf = new("Frame", {
+            BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false, Active = true, Draggable = true,
+            Size = UDim2.fromOffset(340, 332), Position = UDim2.new(0.5, -170, 0.5, -166), ZIndex = 50,
+        }, Gui)
+        round(vf, 10)
+        new("UIStroke", { Color = C.accent, Transparency = 0.5, Thickness = 1 }, vf)
+        local vTitle = label(vf, "Hasil dump", 10, 4, 220, 20, 12, C.white, Enum.Font.GothamBold)
+        vTitle.ZIndex = 51
+        local sf = new("ScrollingFrame", {
+            BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(8, 28), Size = UDim2.fromOffset(324, 222),
+            ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 51,
+        }, vf)
+        round(sf, 6)
+        local tb = new("TextBox", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(4, 2), Size = UDim2.new(1, -10, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y, MultiLine = true, TextWrapped = true, ClearTextOnFocus = false,
+            TextEditable = true, Text = "", Font = Enum.Font.Code, TextSize = 11, TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 52,
+        }, sf)
+        local pageLbl = label(vf, "", 236, 4, 96, 20, 11, C.sub)
+        pageLbl.TextXAlignment = Enum.TextXAlignment.Right
+        pageLbl.ZIndex = 51
+
+        local pagesTxt, cur = {}, 1
+        local function showPage(i)
+            if #pagesTxt == 0 then return end
+            cur = math.clamp(i, 1, #pagesTxt)
+            tb.Text = pagesTxt[cur]
+            sf.CanvasPosition = Vector2.new(0, 0)
+            pageLbl.Text = ("hal %d/%d"):format(cur, #pagesTxt)
+        end
+        local function flash(b, txt, base)
+            b.Text = txt
+            task.delay(1.5, function() if b.Parent then b.Text = base end end)
+        end
+        local function vbtn(text, x, y, w, color, cb)
+            local b = button(vf, text, x, y, w, 28, color, cb)
+            b.ZIndex = 51
+            b.TextSize = 11
+            return b
+        end
+        vbtn("<", 8, 256, 36, C.card2, function() showPage(cur - 1) end)
+        vbtn(">", 48, 256, 36, C.card2, function() showPage(cur + 1) end)
+        vbtn("SALIN HALAMAN", 88, 256, 120, C.accent, function(b)
+            local m = P.CopyText(pagesTxt[cur] or "")
+            flash(b, m and "TERSALIN" or "GAGAL", "SALIN HALAMAN")
+        end)
+        vbtn("SALIN SEMUA", 212, 256, 120, C.green, function(b)
+            local m = P.CopyText(P.DumpText or "")
+            flash(b, m and "TERSALIN" or "GAGAL", "SALIN SEMUA")
+        end)
+        local info2 = label(vf, "", 8, 290, 250, 34, 10, C.sub)
+        info2.TextWrapped, info2.TextTruncate, info2.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
+        info2.ZIndex = 51
+        vbtn("TUTUP", 262, 292, 70, Color3.fromRGB(150, 60, 60), function() vf.Visible = false end)
+
+        -- bagi teks per halaman (maks 6000 huruf, putus di batas baris)
+        function P.OpenViewer(text)
+            pagesTxt = {}
+            local chunk, n = {}, 0
+            for line in (text .. "\n"):gmatch("(.-)\n") do
+                if n + #line + 1 > 6000 and #chunk > 0 then
+                    pagesTxt[#pagesTxt + 1] = table.concat(chunk, "\n")
+                    chunk, n = {}, 0
+                end
+                chunk[#chunk + 1] = line
+                n = n + #line + 1
+            end
+            if #chunk > 0 then pagesTxt[#pagesTxt + 1] = table.concat(chunk, "\n") end
+            vTitle.Text = ("Hasil dump (%d huruf)"):format(#text)
+            info2.Text = "Clipboard executor: " .. tostring(P.ClipHave or "?") .. (P.DumpFile and ("\nFile: " .. P.DumpFile) or "\nFile: tidak tersimpan")
+            vf.Visible = true
+            showPage(1)
+        end
+    end
 
     ---------------------------------------------------------------
     -- minimize + loop pembaruan (hanya tab yang terbuka yang diperbarui)
@@ -4930,28 +4802,6 @@ local function buildUI()
     end
     minBtn = button(head, "-", W - 38, 9, 28, 24, C.card2, function() setMinimized(not isMin) end)
     minBtn.TextSize = 16
-    do -- v1.5.43: tombol X (ketuk dua kali dalam 3 dtk) menutup seluruh script
-        local armed, closeBtn = false, nil
-        local idle = Color3.fromRGB(120, 45, 45)
-        closeBtn = button(head, "X", W - 70, 9, 28, 24, idle, function()
-            if armed then
-                armed = false
-                P.Close()
-                return
-            end
-            armed = true
-            closeBtn.Text = "OK?"
-            closeBtn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
-            task.delay(3, function()
-                if armed and closeBtn.Parent then
-                    armed = false
-                    closeBtn.Text = "X"
-                    closeBtn.BackgroundColor3 = idle
-                end
-            end)
-        end)
-        closeBtn.TextSize = 11
-    end
 
     local function faceText(pt)
         return (pt.face or 1) < 0 and "kiri" or "kanan"
@@ -4982,14 +4832,7 @@ local function buildUI()
         elseif curTab == "Wings" then
             if not wingsFilled then fillWings() end
         elseif curTab == "Lain" then
-            local tm = P.Tm or {}
-            local function sec(v) return v and ("%.0fs"):format(v) or "-" end
-            setText(updLbl, "Update: " .. tostring(P.UpdateStatus)
-                .. ("\nStart (sejak script jalan): tunggu game %s | UI %s | data siap %s"):format(sec(tm.wait), sec(tm.ui), sec(tm.boot)))
-            if rjLbl and P.RJ then
-                setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s\n%s"):format(
-                    tostring(P.RJ.status), P.RJ.count, P.RJ.last ~= "" and P.RJ.last or "-", P.AFK and P.AFK.count or 0, tostring(P.RJ.relaunch) .. " | log: " .. tostring(P.RJ.bootlog or ""), tostring(P.RJ.dbg or "")))
-            end
+            setText(updLbl, "Update: " .. tostring(P.UpdateStatus))
         end
     end
 
@@ -5006,41 +4849,8 @@ end
 ---------------------------------------------------------------------
 -- INIT
 ---------------------------------------------------------------------
-if not alive() then return end
 P.Status = "Mencari data game..."
 buildUI()
-if P.Tm then P.Tm.ui = os.clock() - P.StartedAt end
-
--- setelah data game terbaca (langsung, atau setelah masuk world dari layar pilih world)
-function P.Boot()
-    if P.Booted then return end
-    P.Booted = true
-    if P.Tm then P.Tm.boot = os.clock() - P.StartedAt end
-    pcall(findTreeRefs)
-    if P.RJ then pcall(P.RJ.hook) end
-    P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
-    print(("[T-0R] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
-        tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
-        tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
-    local wasRunning = false
-    local okL, r = pcall(P.LoadState)
-    if okL then wasRunning = r end
-    P.StateLoaded = true
-    if P.Config.AutoStart then
-        P.Start()
-    elseif wasRunning and P.Config.AutoResume ~= false and P.HasState then
-        P.Status = "Lanjut otomatis dari tahap terakhir sebelum disconnect..."
-        task.spawn(function()
-            task.wait(2)
-            for _ = 1, 15 do
-                if not alive() or P.Running then return end
-                if Refs.World and playerState() then P.Start() return end
-                task.wait(1)
-            end
-        end)
-    end
-end
-
 local ok, res = pcall(scanGame)
 if not ok or not res then
     local missing = {}
@@ -5048,28 +4858,13 @@ if not ok or not res then
         if not Refs[k] then missing[#missing + 1] = k end
     end
     if next(ItemDB) == nil then missing[#missing + 1] = "ItemDB" end
-    P.Status = "Data belum lengkap: " .. table.concat(missing, ", ") .. " (mungkin di layar pilih world; mencoba masuk lagi)"
+    P.Status = "Data belum lengkap: " .. table.concat(missing, ", ")
     warn("[T-0R] scan: " .. tostring(ok and res or ("error " .. tostring(res))) .. " | kurang: " .. table.concat(missing, ", "))
-    -- ambil world terakhir dari state supaya reconnect tahu tujuannya, lalu cari data game terus sampai ketemu
-    pcall(function()
-        if P.RJ and P.RJ.last == "" and type(readfile) == "function" then
-            local d = HttpService:JSONDecode(readfile(STATE_FILE))
-            if type(d) == "table" and type(d.world) == "string" then P.RJ.last = d.world end
-        end
-    end)
-    task.spawn(function()
-        while alive() and not P.Booted do
-            task.wait(2)
-            if P.RJ and P.RJ.busy then continue end
-            local o2, r2 = pcall(scanGame)
-            if o2 and r2 then
-                task.wait(1)
-                P.Boot()
-            elseif P.RJ and P.RJ.last ~= "" then
-                P.Status = "Menunggu masuk world " .. P.RJ.last .. "..."
-            end
-        end
-    end)
 else
-    P.Boot()
+    pcall(findTreeRefs)
+    P.Status = Refs.Punch and "Siap. Tekan START" or "Siap tanam; fungsi panen belum terbaca"
+    print(("[T-0R] siap | World=%s Inv=%s State=%s Menu=%s Hud=%s SetTile=%s Net=%s ItemDB=%s"):format(
+        tostring(Refs.World ~= nil), tostring(Refs.Inv ~= nil), tostring(Refs.State ~= nil), tostring(Refs.Menu ~= nil),
+        tostring(Refs.Hud ~= nil), tostring(Refs.SetTile ~= nil), tostring(Refs.Net ~= nil), tostring(next(ItemDB) ~= nil)))
+    if P.Config.AutoStart then P.Start() end
 end
