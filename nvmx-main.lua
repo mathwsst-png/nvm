@@ -3275,10 +3275,346 @@ local function parkSeeds()
     return false
 end
 
+-- ===================== AUTO FARMABLE (v1.5.49) =====================
+-- Auto farm di grid sendiri: place + break di tile pilihan, ambil drop, seed >= batas langsung ke Donation Box,
+-- block menipis -> ambil dari tile isi-ulang. Semua dipasang di P.Farm (tanpa local baru: batas 200 local).
+P.Farm = { On = false, Grid = {}, Pos = nil, BlockId = nil, SeedBox = true, BoxAt = 200, Refill = false, RefillAt = 20,
+    RefillTiles = {}, Donated = 0, Rounds = 0, BoxOffUntil = 0, Busy = false, Msg = "-" }
+
+function P.Farm.Snapshot()
+    local F = P.Farm
+    return { on = F.On, grid = F.Grid, pos = F.Pos, blockId = F.BlockId, seedBox = F.SeedBox, boxAt = F.BoxAt,
+        refill = F.Refill, refillAt = F.RefillAt, tiles = F.RefillTiles, donated = F.Donated }
+end
+
+function P.Farm.Restore(d)
+    local F = P.Farm
+    if type(d.grid) == "table" then
+        table.clear(F.Grid)
+        for k, v in pairs(d.grid) do if type(k) == "string" and v then F.Grid[k] = true end end
+    end
+    if type(d.pos) == "table" and tonumber(d.pos.x) and tonumber(d.pos.y) then F.Pos = { x = d.pos.x, y = d.pos.y } end
+    if type(d.tiles) == "table" then
+        table.clear(F.RefillTiles)
+        for _, t in ipairs(d.tiles) do
+            if type(t) == "table" and tonumber(t.x) and tonumber(t.y) then F.RefillTiles[#F.RefillTiles + 1] = { x = t.x, y = t.y } end
+        end
+    end
+    F.On = d.on == true
+    F.BlockId = tonumber(d.blockId)
+    if type(d.seedBox) == "boolean" then F.SeedBox = d.seedBox end
+    if type(d.refill) == "boolean" then F.Refill = d.refill end
+    F.BoxAt = max(1, min(200, floor(tonumber(d.boxAt) or 200)))
+    F.RefillAt = max(1, min(200, floor(tonumber(d.refillAt) or 20)))
+    F.Donated = tonumber(d.donated) or 0
+end
+
+function P.Farm.Tiles()
+    local bp, out = P.Farm.Pos, {}
+    if not bp then return out end
+    for key in pairs(P.Farm.Grid) do
+        local dx, dy = string.match(key, "^(-?%d+),(-?%d+)$")
+        if dx then out[#out + 1] = { x = bp.x + tonumber(dx), y = bp.y + tonumber(dy), dx = tonumber(dx), dy = tonumber(dy) } end
+    end
+    table.sort(out, function(a, b)
+        if a.dy ~= b.dy then return a.dy < b.dy end
+        return a.dx < b.dx
+    end)
+    return out
+end
+
+-- block yang dikerjakan: pilihan, atau otomatis = block pertama (dari seed di tas) yang masih ada stoknya
+function P.Farm.Candidates()
+    local out, seen = {}, {}
+    for _, sid in ipairs(P.seedList()) do
+        local b = blockOfSeed(sid)
+        if b and not seen[b] then seen[b] = true out[#out + 1] = b end
+    end
+    return out
+end
+
+function P.Farm.Block()
+    if P.Farm.BlockId then return P.Farm.BlockId end
+    for _, b in ipairs(P.Farm.Candidates()) do
+        if invCount(b) > 0 then return b end
+    end
+end
+
+function P.Farm.SeedOf(blockId)
+    for _, sid in ipairs(P.seedList()) do
+        if blockOfSeed(sid) == blockId then return sid end
+    end
+end
+
+-- balik persis ke posisi farm
+function P.Farm.Home(cond)
+    local bp = P.Farm.Pos
+    if not bp then return false end
+    if dropCentered(bp.x, bp.y) then return true end
+    if not hookInput() then return false end
+    local s = playerState()
+    if not s or s.dead then return false end
+    local ok = true
+    if not (floor(s.x) == bp.x and floor(s.y - 0.475) == bp.y and s.grounded) then
+        local prev = MoveCond
+        MoveCond = cond
+        Input.active = true
+        ok = walkToTile(bp.x, bp.y, 45, cond)
+        MoveCond = prev
+    end
+    if ok then
+        for _ = 1, 2 do
+            if alignDrop(bp.x, bp.y, nil, cond) then break end
+        end
+    end
+    releaseInput()
+    Input.active = false
+    return dropCentered(bp.x, bp.y)
+end
+
+-- ---------- Donation Box ----------
+function P.Farm.FindBoxes()
+    local w, list, isBox = Refs.World, {}, {}
+    if not w or type(w.fg) ~= "table" then return list end
+    for y = 0, w.h - 1 do
+        local row = w.fg[y]
+        if row then
+            for x = 0, w.w - 1 do
+                local id = row[x]
+                if id and id ~= 0 then
+                    local v = isBox[id]
+                    if v == nil then
+                        v = string.find(string.lower(tostring(itemName(id) or "")), "donation", 1, true) ~= nil
+                        isBox[id] = v
+                    end
+                    if v then list[#list + 1] = { x = x, y = y, id = id } end
+                end
+            end
+        end
+        if y % 20 == 0 then task.wait() end
+    end
+    return list
+end
+
+function P.Farm.NetAsk(tbl)
+    local Net, F = Refs.Net, P.Farm
+    if not (type(Net) == "table" and type(Net.donation) == "table" and type(Net.donation.send) == "function"
+        and type(Net.donAnswer) == "table" and type(Net.donAnswer.listen) == "function") then
+        return nil, "Net.donation tidak tersedia di game ini"
+    end
+    F.Inbox = F.Inbox or {}
+    if not F.Listening then
+        F.Listening = pcall(Net.donAnswer.listen, function(msg)
+            if type(msg) == "table" and msg.seq then F.Inbox[msg.seq] = msg end
+        end)
+    end
+    if not F.Listening then return nil, "gagal memasang listener donAnswer" end
+    F.Seq = (F.Seq or 50000) + 1
+    local seq = F.Seq
+    tbl.seq = seq
+    F.Inbox[seq] = nil
+    local okS, errS = pcall(Net.donation.send, tbl)
+    if not okS then return nil, "send gagal: " .. tostring(errS) end
+    local t0 = os.clock()
+    while os.clock() - t0 < 4 do
+        if F.Inbox[seq] then return F.Inbox[seq] end
+        task.wait(0.05)
+    end
+    return nil, "tidak ada balasan dalam 4 detik"
+end
+
+function P.Farm.GoNear(box, cond)
+    local s = playerState()
+    if not s then return false, "karakter tidak terbaca" end
+    local d = math.sqrt((box.x + 0.5 - s.x) ^ 2 + (box.y + 0.5 - (s.y - 0.475)) ^ 2)
+    if d <= reach() - 0.4 then return true end
+    if not hookInput() then return false, "input belum siap" end
+    local prev = MoveCond
+    MoveCond = cond
+    Input.active = true
+    for _, dx in ipairs({ -1, 1, -2, 2, -3, 3 }) do
+        if cond() and standable(box.x + dx, box.y) and walkToTile(box.x + dx, box.y, 15, cond) then
+            task.wait(0.4)
+            MoveCond = prev
+            releaseInput()
+            Input.active = false
+            return true
+        end
+    end
+    MoveCond = prev
+    releaseInput()
+    Input.active = false
+    return false, "tidak bisa jalan ke dekat box"
+end
+
+-- kirim satu hadiah (BoxAt seed) ke Donation Box terdekat yang mau menerima. true kalau berhasil
+function P.Farm.Donate(seedId, cond)
+    local F = P.Farm
+    if F.Busy then return false, "sedang berjalan" end
+    F.Busy = true
+    local ok, res, why = pcall(function()
+        local c = F.BoxCache
+        local boxes
+        if c and c.world == Refs.World and os.clock() - c.t < 60 and #c.list > 0 then
+            boxes = c.list
+        else
+            boxes = P.Farm.FindBoxes()
+            F.BoxCache = { world = Refs.World, list = boxes, t = os.clock() }
+        end
+        if #boxes == 0 then return false, "tidak ada Donation Box di world ini" end
+        F.BoxBad = F.BoxBad or {}
+        local s = playerState()
+        local cx, cy = s and s.x or 0, s and (s.y - 0.475) or 0
+        for _, b in ipairs(boxes) do b.d = math.sqrt((b.x + 0.5 - cx) ^ 2 + (b.y + 0.5 - cy) ^ 2) end
+        table.sort(boxes, function(a, b) return a.d < b.d end)
+        local n = max(1, min(200, F.BoxAt))
+        for _, box in ipairs(boxes) do
+            local key = box.x .. "," .. box.y
+            if cond() and (F.BoxBad[key] or 0) <= os.clock() then
+                local okN, eN = P.Farm.GoNear(box, cond)
+                if not okN then
+                    F.BoxBad[key] = os.clock() + 120
+                    F.Msg = ("Box (%d,%d): %s"):format(box.x, box.y, tostring(eN))
+                else
+                    local r1, e1 = P.Farm.NetAsk({ x = box.x, y = box.y })
+                    local v = r1 and r1.view
+                    if not r1 then
+                        F.BoxBad[key] = os.clock() + 120
+                        F.Msg = ("Box (%d,%d): gagal dibuka: %s"):format(box.x, box.y, tostring(e1))
+                    elseif type(v) == "table" and type(v.count) == "number" and type(v.max) == "number" and v.count >= v.max then
+                        F.BoxBad[key] = os.clock() + 120 -- box penuh
+                    else
+                        local before = invCount(seedId)
+                        local r2 = P.Farm.NetAsk({ x = box.x, y = box.y, n = n, note = "", give = seedId })
+                        if r2 and type(r2.given) == "table" and r2.given.id == seedId then
+                            local gotN = tonumber(r2.given.n) or n
+                            F.Donated = F.Donated + gotN
+                            task.wait(0.25)
+                            if invCount(seedId) >= before then pcall(function() Refs.Inv:remove(seedId, gotN) end) end
+                            return true, ("Donasi %s x%d ke box (%d,%d)"):format(itemName(seedId), gotN, box.x, box.y)
+                        end
+                        F.BoxBad[key] = os.clock() + 120
+                    end
+                end
+            end
+        end
+        return false, "semua Donation Box ditolak / penuh"
+    end)
+    F.Busy = false
+    if not ok then return false, tostring(res) end
+    return res, why
+end
+
+-- ---------- isi ulang block dari tile isi-ulang ----------
+function P.Farm.RefillRun(blockId, cond)
+    local before = invCount(blockId)
+    if not hookInput() then return 0 end
+    for _, t in ipairs(P.Farm.RefillTiles) do
+        if not cond() or invCount(blockId) >= 200 then break end
+        P.Status = ("Farmable: isi ulang %s di (%d,%d)"):format(itemName(blockId), t.x, t.y)
+        local prev = MoveCond
+        MoveCond = cond
+        Input.active = true
+        walkToTile(t.x, t.y, 30, cond)
+        MoveCond = prev
+        collectLoop({
+            filter = function(d)
+                return d.id == blockId and d.x >= t.x - 0.9 and d.x < t.x + 1.9 and d.y >= t.y - 3.9 and d.y < t.y + 2
+            end,
+            full = function() return invCount(blockId) >= 200 end,
+            maxSec = 25, waitPending = true, label = "Isi ulang block",
+        })
+    end
+    releaseInput()
+    Input.active = false
+    return invCount(blockId) - before
+end
+
+-- ---------- loop utama (dipanggil dari step() selama P.Farm.On) ----------
+function P.Farm.Step()
+    local F = P.Farm
+    local s = playerState()
+    if not s or s.dead then P.Status = "Farmable: menunggu karakter" task.wait(0.4) return end
+    if not F.Pos then P.Status = "Farmable: simpan posisi farm dulu (tab Farmable)" task.wait(0.6) return end
+    local tiles = P.Farm.Tiles()
+    if #tiles == 0 then P.Status = "Farmable: pilih tile grid dulu (tab Farmable)" task.wait(0.6) return end
+    if not hookInput() then P.Status = "Farmable: WorldMenu.isDown tidak tersedia" task.wait(1) return end
+    local stopCollector = startGridCollector(tiles)
+    local idle, homeFail, lastGf = 0, 0, nil
+    while live() and F.On do
+        local blockId = P.Farm.Block()
+        if not blockId then
+            P.Status = "Farmable: tidak ada block (pilih block / isi tas)"
+            task.wait(1)
+        else
+            local gf = gridFilter(blockId, tiles)
+            lastGf = gf
+            local seed = P.Farm.SeedOf(blockId)
+            -- 1) seed penuh -> Donation Box
+            if F.SeedBox and seed and invCount(seed) >= F.BoxAt and os.clock() >= F.BoxOffUntil then
+                P.Status = "Farmable: seed " .. itemName(seed) .. " ke Donation Box..."
+                local okD, why = P.Farm.Donate(seed, live)
+                F.Msg = tostring(why or "-")
+                if not okD then F.BoxOffUntil = os.clock() + 60 end
+                if not live() then break end
+            end
+            -- 2) block menipis / habis -> isi ulang dari tile isi-ulang
+            local stock = invCount(blockId)
+            if (stock <= 0 or (F.Refill and stock <= F.RefillAt)) and #F.RefillTiles > 0 and os.clock() >= (F.RefillOffUntil or 0) then
+                local got = P.Farm.RefillRun(blockId, live)
+                if got <= 0 then F.RefillOffUntil = os.clock() + 30 end
+                if not live() then break end
+            end
+            if invCount(blockId) <= 0 then
+                P.Status = "Farmable: block habis (isi tas atau tambah tile isi-ulang)"
+                task.wait(1.5)
+            elseif not P.Farm.Home(live) then
+                homeFail = homeFail + 1
+                P.Status = "Farmable: gagal balik ke posisi farm (" .. homeFail .. ")"
+                task.wait(0.5)
+                if homeFail >= 6 then F.Msg = "Gagal balik ke posisi farm" end
+            else
+                homeFail = 0
+                local acted = breakRound(blockId, tiles, gf)
+                F.Rounds = F.Rounds + 1
+                if live() and #matchDrops(gf, os.clock(), false) > 0 then
+                    collectLoop({ filter = gf, maxSec = 10, emptyRounds = 1, label = "Ambil drop grid" })
+                end
+                if acted then
+                    idle = 0
+                else
+                    idle = idle + 1
+                    if idle >= 3 then P.Status = "Farmable: tile grid tidak bisa dipakai (jauh / terhalang)" end
+                    task.wait(idle >= 3 and 1 or 0.3)
+                end
+            end
+        end
+    end
+    if live() and lastGf then
+        collectLoop({ filter = lastGf, maxSec = 6, emptyRounds = 2, label = "Ambil drop terakhir" })
+    end
+    stopCollector()
+    releaseInput()
+    Input.active = false
+    MoveCond = live
+    task.wait(0.2)
+end
+
+function P.Farm.Start()
+    P.Farm.On = true
+    P.Farm.Msg = "-"
+    if not P.Running then P.Start(false) end
+end
+
+function P.Farm.StopAll()
+    P.Stop() -- mode Farmable sengaja tetap tercatat: setelah rejoin yang dilanjutkan adalah mode terakhir yang aktif
+end
+
 local function step()
     local w = Refs.World
     local s = playerState()
     if not w or not s or s.dead then P.Status = "Menunggu karakter / world..." task.wait(0.3) return end
+    if P.Farm.On then return P.Farm.Step() end -- mode Auto Farmable
 
     -- cek sekali saat START: tidak ada pohon siap panen tapi ada blok di titik drop -> langsung fase break
     if P.StartCheck then
@@ -4033,7 +4369,7 @@ local function stateSnapshot()
         v = 2, userStop = P.UserStop == true, running = (P.Running or P.WantRun) and true or false, phase = P.Phase, post = P.Post,
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
         world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
-        cfg = cfg, got = got, grid = P.Grid, blockPts = P.BlockPts, seedPts = P.SeedPts, brk = P.BreakPoint, title = P.Title,
+        farm = P.Farm.Snapshot(), cfg = cfg, got = got, grid = P.Grid, blockPts = P.BlockPts, seedPts = P.SeedPts, brk = P.BreakPoint, title = P.Title,
         stats = { P.Planted, P.Harvested, P.Respawns, P.Dropped, P.Collected, P.Broken, P.Placed },
     }
 end
@@ -4082,6 +4418,7 @@ function P.LoadState()
         P.CollectDone = data.collectDone and true or false
         P.HasState = true
     end
+    if type(data.farm) == "table" then pcall(P.Farm.Restore, data.farm) end
     P.UserStop = data.userStop == true
     -- v1.5.48: simpanan versi lama: saklar lanjut otomatis dinyalakan sekali lagi
     if (tonumber(data.v) or 1) < 2 then P.Config.AutoResume = true end
@@ -4436,6 +4773,9 @@ function P.ClearCache()
         P.DropPoint, P.SeedPoint, P.BreakPoint = nil, nil, nil
         table.clear(P.BlockPts)
         table.clear(P.SeedPts)
+        P.Farm.On, P.Farm.Pos = false, nil
+        table.clear(P.Farm.Grid)
+        table.clear(P.Farm.RefillTiles)
         G.N4TH_PlantBreak = nil
         resetCaches()
         lastSaved = nil
@@ -4562,14 +4902,13 @@ local function buildUI()
     -- T-0R UI: ringan (tanpa animasi), 5 tab, satu loop update 4x/detik
     ---------------------------------------------------------------
     local C = {
-        bg = Color3.fromRGB(14, 15, 18), side = Color3.fromRGB(10, 11, 13),
-        card = Color3.fromRGB(22, 24, 29), card2 = Color3.fromRGB(31, 34, 41),
-        accent = Color3.fromRGB(40, 132, 255), green = Color3.fromRGB(52, 211, 153), red = Color3.fromRGB(214, 72, 82),
-        amber = Color3.fromRGB(92, 68, 26), lime = Color3.fromRGB(38, 76, 48), teal = Color3.fromRGB(24, 72, 84),
-        text = Color3.fromRGB(230, 233, 240), sub = Color3.fromRGB(122, 130, 146), off = Color3.fromRGB(31, 34, 41),
+        bg = Color3.fromRGB(17, 17, 23), card = Color3.fromRGB(27, 27, 37), card2 = Color3.fromRGB(40, 40, 56),
+        accent = Color3.fromRGB(124, 92, 255), green = Color3.fromRGB(46, 190, 110), red = Color3.fromRGB(225, 80, 80),
+        amber = Color3.fromRGB(205, 145, 40), lime = Color3.fromRGB(100, 165, 70), teal = Color3.fromRGB(45, 160, 160),
+        text = Color3.fromRGB(236, 236, 246), sub = Color3.fromRGB(140, 146, 168), off = Color3.fromRGB(52, 52, 68),
         white = Color3.new(1, 1, 1),
     }
-    local W, IW, SIDE = 328, 260, 48
+    local W, PAD, IW = 280, 10, 260
 
     local function new(class, props, par)
         local o = Instance.new(class)
@@ -4579,7 +4918,7 @@ local function buildUI()
     end
     local function round(o, r)
         local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, r or 6)
+        c.CornerRadius = UDim.new(0, r or 8)
         c.Parent = o
     end
     local function label(par, text, x, y, w, h, size, color, font)
@@ -4592,9 +4931,9 @@ local function buildUI()
     local function button(par, text, x, y, w, h, color, cb)
         local b = new("TextButton", {
             BackgroundColor3 = color, BorderSizePixel = 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
-            Text = text, TextSize = 12, TextColor3 = C.white, Font = Enum.Font.GothamMedium, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = text, TextSize = 12, TextColor3 = C.white, Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd,
         }, par)
-        round(b, 6)
+        round(b, 8)
         if cb then b.MouseButton1Click:Connect(function() cb(b) end) end
         return b
     end
@@ -4607,72 +4946,57 @@ local function buildUI()
     end
 
     -- bingkai utama + header
-    local fullH = 356
+    local fullH = 384
     local f = new("Frame", {
         BackgroundColor3 = C.bg, BorderSizePixel = 0, Size = UDim2.fromOffset(W, fullH),
         Position = UDim2.new(0, 12, 0.5, -fullH / 2), Active = true, Draggable = true,
     }, Gui)
-    round(f, 10)
-    new("UIStroke", { Color = C.card2, Thickness = 1 }, f)
+    round(f, 12)
+    new("UIStroke", { Color = C.accent, Transparency = 0.7, Thickness = 1 }, f)
 
-    -- header: nama + lencana status
-    local head = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(W, 40) }, f)
-    local logo = new("Frame", { BackgroundColor3 = C.accent, BorderSizePixel = 0, Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(16, 16) }, head)
-    round(logo, 8)
-    local hole = new("Frame", { BackgroundColor3 = C.bg, BorderSizePixel = 0, Position = UDim2.fromOffset(6, 3), Size = UDim2.fromOffset(7, 7) }, logo)
-    round(hole, 4)
-    label(head, "T-0R", 42, 0, 52, 40, 17, C.white, Enum.Font.GothamBlack)
-    local badge = new("TextLabel", {
-        BackgroundColor3 = C.card2, BorderSizePixel = 0, Position = UDim2.fromOffset(96, 11), Size = UDim2.fromOffset(62, 18),
-        Text = "Idle", TextSize = 10, TextColor3 = C.white, Font = Enum.Font.GothamBold,
-    }, head)
-    round(badge, 4)
-    label(head, "v" .. N4TH_VERSION, 166, 0, 60, 40, 10, C.sub)
+    local head = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(W, 42) }, f)
+    local brand = label(head, "T-0R", 12, 3, 120, 24, 20, C.white, Enum.Font.GothamBlack)
+    new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(175, 125, 255), Color3.fromRGB(70, 205, 255)) }, brand)
+    label(head, "Auto Plant  |  v" .. N4TH_VERSION, 12, 26, 200, 12, 10, C.sub)
 
-    local body = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(W, fullH - 40) }, f)
-    local side = new("Frame", { BackgroundColor3 = C.side, BorderSizePixel = 0, Position = UDim2.fromOffset(6, 4), Size = UDim2.fromOffset(SIDE - 8, fullH - 50) }, body)
-    round(side, 8)
-    new("Frame", { BackgroundColor3 = C.card2, BorderSizePixel = 0, Size = UDim2.fromOffset(W, 1) }, body)
+    local body = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 42), Size = UDim2.fromOffset(W, fullH - 42) }, f)
 
-    -- status di bawah konten
-    local pill = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(SIDE + 8, 280), Size = UDim2.fromOffset(IW, 28) }, body)
-    round(pill)
-    local dot = new("Frame", { BackgroundColor3 = C.sub, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 11), Size = UDim2.fromOffset(6, 6) }, pill)
-    round(dot, 3)
-    local statusLbl = label(pill, "-", 24, 0, IW - 30, 28, 10, C.sub)
+    -- status
+    local pill = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(PAD, 0), Size = UDim2.fromOffset(IW, 28) }, body)
+    round(pill, 8)
+    local dot = new("Frame", { BackgroundColor3 = C.sub, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(8, 8) }, pill)
+    round(dot, 4)
+    local statusLbl = label(pill, "-", 26, 0, IW - 34, 28, 11, C.text)
 
-    -- tab vertikal (sidebar ikon)
-    local TABS = { "Utama", "Titik", "Break", "Title", "Wings", "Lain" }
-    local ICONS = { "🏠", "📍", "🔨", "🏷", "✨", "⚙" }
-    local pages, tabBtns, marks, curTab = {}, {}, {}, "Utama"
+    -- tab
+    local TABS = { "Utama", "Farmable", "Titik", "Break", "Title", "Wings", "Lain" }
+    local pages, tabBtns, curTab = {}, {}, "Utama"
     local refreshUI
     local function showTab(name)
         curTab = name
         for n, pg in pairs(pages) do pg.Visible = (n == name) end
         for n, b in pairs(tabBtns) do
-            b.BackgroundTransparency = (n == name) and 0 or 1
-            b.TextTransparency = (n == name) and 0 or 0.45
-            marks[n].Visible = (n == name)
+            b.BackgroundColor3 = (n == name) and C.accent or C.card
+            b.TextColor3 = (n == name) and C.white or C.sub
         end
         G.N4TH_PlantTab = name
         if refreshUI then refreshUI() end
     end
     for i, name in ipairs(TABS) do
-        local y = 6 + (i - 1) * 50
-        local b = button(side, ICONS[i], 3, y, 34, 32, C.card2, function() showTab(name) end)
-        b.TextSize = 15
-        label(side, name, 0, y + 33, 40, 12, 8, C.sub).TextXAlignment = Enum.TextXAlignment.Center
-        marks[name] = new("Frame", { BackgroundColor3 = C.accent, BorderSizePixel = 0, Position = UDim2.fromOffset(0, y + 8), Size = UDim2.fromOffset(2, 16) }, side)
+        local b = button(body, name, PAD + (i - 1) * 37, 34, 35, 26, C.card, function() showTab(name) end)
+        b.TextSize = 10
+        b.TextScaled = true
+        new("UITextSizeConstraint", { MaxTextSize = 10, MinTextSize = 6 }, b)
         tabBtns[name] = b
-        pages[name] = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(SIDE + 8, 8), Size = UDim2.fromOffset(IW, 266), Visible = false }, body)
+        pages[name] = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(PAD, 68), Size = UDim2.fromOffset(IW, 266), Visible = false }, body)
     end
 
     ---------------------------------------------------------------
     -- TAB UTAMA
     ---------------------------------------------------------------
     local pU = pages.Utama
-    local btn = button(pU, "START", 0, 0, IW, 40, C.accent, function()
-        if P.Running then P.Stop() else P.Start() end
+    local btn = button(pU, "START", 0, 0, IW, 40, C.green, function()
+        if P.Running then P.Stop() else P.Farm.On = false P.Start() end
     end)
     btn.TextSize = 15
     button(pU, "MULAI DARI AWAL", 0, 46, IW, 28, C.card2, function() P.Restart() end)
@@ -4813,6 +5137,106 @@ local function buildUI()
         TextYAlignment = Enum.TextYAlignment.Top,
     }, pB)
     note(pB, "Ketuk kotak untuk memilih tile yang di-break. P = posisimu.", 212, 30)
+
+    ---------------------------------------------------------------
+    -- TAB FARMABLE (auto farm grid + seed ke Donation Box + isi ulang block)
+    ---------------------------------------------------------------
+    local pF, FM = pages.Farmable, P.Farm
+    local farmBtn = button(pF, "START FARMABLE", 0, 0, IW, 34, C.green, function()
+        if P.Running and FM.On then P.Farm.StopAll() else P.Farm.Start() end
+    end)
+    farmBtn.TextSize = 13
+    local blockBtn = button(pF, "Block: Auto", 0, 40, IW, 26, C.card2, function()
+        local list, cur = P.Farm.Candidates(), FM.BlockId
+        local nextId = nil
+        if cur == nil then
+            nextId = list[1]
+        else
+            for i, id in ipairs(list) do if id == cur then nextId = list[i + 1] break end end
+            if not nextId and (list[1] ~= cur) and not table.find(list, cur) then nextId = list[1] end
+        end
+        FM.BlockId = nextId -- lewat yang terakhir -> kembali ke Auto
+    end)
+    blockBtn.TextSize = 11
+    local fgPaint = {}
+    for dy = -2, 2 do
+        for dx = -2, 2 do
+            local cell = new("TextButton", {
+                BorderSizePixel = 0, Position = UDim2.fromOffset((dx + 2) * 30, 72 + (dy + 2) * 30), Size = UDim2.fromOffset(28, 28),
+                Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.white, Text = "",
+            }, pF)
+            round(cell, 6)
+            if dx == 0 and dy == 0 then
+                cell.Text, cell.AutoButtonColor, cell.BackgroundColor3 = "P", false, C.amber
+            else
+                local key = dx .. "," .. dy
+                local function paint() cell.BackgroundColor3 = FM.Grid[key] and C.accent or C.off end
+                cell.MouseButton1Click:Connect(function()
+                    FM.Grid[key] = (not FM.Grid[key]) or nil
+                    paint()
+                end)
+                fgPaint[#fgPaint + 1] = paint
+                paint()
+            end
+        end
+    end
+    local posBtn = button(pF, "Simpan posisi farm", 156, 72, 104, 28, C.amber, function()
+        local s = playerState()
+        if not s or s.dead then FM.Msg = "Posisi tidak terbaca" return end
+        FM.Pos = { x = floor(s.x), y = floor(s.y - 0.475) }
+        FM.Msg = ("Posisi farm disimpan (%d,%d)"):format(FM.Pos.x, FM.Pos.y)
+    end)
+    posBtn.TextSize, posBtn.TextWrapped, posBtn.TextTruncate = 10, true, Enum.TextTruncate.None
+    local boxBtn = button(pF, "", 156, 104, 68, 28, C.off, function() FM.SeedBox = not FM.SeedBox end)
+    local boxAtBtn = button(pF, "", 228, 104, 32, 28, C.card2, function()
+        FM.BoxAt = (FM.BoxAt >= 200) and 50 or (FM.BoxAt + 50)
+    end)
+    local refBtn = button(pF, "", 156, 136, 68, 28, C.off, function() FM.Refill = not FM.Refill end)
+    local refAtBtn = button(pF, "", 228, 136, 32, 28, C.card2, function()
+        FM.RefillAt = (FM.RefillAt >= 100) and 10 or ((FM.RefillAt < 20) and 20 or (FM.RefillAt < 50 and 50 or 100))
+    end)
+    local tileBtn = button(pF, "", 156, 168, 68, 28, C.teal, function()
+        local s = playerState()
+        if not s or s.dead then FM.Msg = "Posisi tidak terbaca" return end
+        local x, y = floor(s.x), floor(s.y - 0.475)
+        for _, t in ipairs(FM.RefillTiles) do
+            if t.x == x and t.y == y then FM.Msg = ("Tile (%d,%d) sudah tersimpan"):format(x, y) return end
+        end
+        FM.RefillTiles[#FM.RefillTiles + 1] = { x = x, y = y }
+        FM.Msg = ("Tile isi-ulang (%d,%d) disimpan"):format(x, y)
+    end)
+    local tileClr = button(pF, "X", 228, 168, 32, 28, C.card2, function()
+        table.clear(FM.RefillTiles)
+        FM.Msg = "Semua tile isi-ulang dihapus"
+    end)
+    button(pF, "Reset grid", 156, 200, 104, 22, Color3.fromRGB(130, 70, 70), function()
+        table.clear(FM.Grid)
+        for _, paint in ipairs(fgPaint) do paint() end
+    end).TextSize = 11
+    for _, b in ipairs({ boxBtn, boxAtBtn, refBtn, refAtBtn, tileBtn, tileClr }) do b.TextSize = 10 end
+    local farmInfo = new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 226), Size = UDim2.fromOffset(IW, 40), Text = "-",
+        TextSize = 10, TextColor3 = C.sub, Font = Enum.Font.Gotham, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, pF)
+    local function farmRefresh()
+        local on = P.Running and FM.On
+        setText(farmBtn, on and "STOP FARMABLE" or "START FARMABLE")
+        setColor(farmBtn, on and C.red or C.green)
+        setText(blockBtn, FM.BlockId and ("Block: %s x%d"):format(itemName(FM.BlockId), invCount(FM.BlockId)) or "Block: Auto (ketuk untuk pilih)")
+        setText(posBtn, FM.Pos and ("Posisi farm\n(%d,%d) - ketuk ulang"):format(FM.Pos.x, FM.Pos.y) or "Simpan posisi farm")
+        setText(boxBtn, "Seed>Box: " .. (FM.SeedBox and "ON" or "OFF"))
+        setColor(boxBtn, FM.SeedBox and C.accent or C.off)
+        setText(boxAtBtn, tostring(FM.BoxAt))
+        setText(refBtn, "Isi ulang: " .. (FM.Refill and "ON" or "OFF"))
+        setColor(refBtn, FM.Refill and C.accent or C.off)
+        setText(refAtBtn, tostring(FM.RefillAt))
+        setText(tileBtn, ("+ Tile isi (%d)"):format(#FM.RefillTiles))
+        local bid = FM.BlockId or P.Farm.Block()
+        local seed = bid and P.Farm.SeedOf(bid)
+        setText(farmInfo, ("Putaran %d | Donasi %d seed%s\n%s"):format(FM.Rounds, FM.Donated,
+            seed and (" | seed x" .. invCount(seed)) or "", tostring(FM.Msg or "-")))
+    end
 
     ---------------------------------------------------------------
     -- TAB TITLE (tampilan di layar sendiri)
@@ -5087,12 +5511,10 @@ local function buildUI()
         local running = P.Running
         setText(statusLbl, tostring(P.Status or "-"))
         setColor(dot, running and C.green or C.sub)
-        setText(badge, running and "Aktif" or "Idle")
-        setColor(badge, running and C.accent or C.card2)
         if isMin then return end
         if curTab == "Utama" then
             setText(btn, running and "STOP" or (P.HasState and "LANJUT" or "START"))
-            setColor(btn, running and C.red or C.accent)
+            setColor(btn, running and C.red or C.green)
             local sid = P.Config.SeedId
             setText(seedBtn, sid and ("Seed: %s x%d"):format(itemName(sid), invCount(sid)) or "Seed: Auto (ketuk untuk pilih)")
             local bid = blockOfSeed(sid)
@@ -5100,6 +5522,8 @@ local function buildUI()
             setText(info, ("Mode: %s\nTanam: %d | Panen: %d | Respawn: %d\nBlok: %s\nDi-drop: %d | Diambil: %d\nCollect gagal: %d %s\n%s"):format(
                 tostring(P.Post or P.Phase), P.Planted, P.Harvested, P.Respawns, blk, P.Dropped, P.Collected,
                 P.CollectFail or 0, P.CollectInfo or "", P.AreaInfo or ""))
+        elseif curTab == "Farmable" then
+            farmRefresh()
         elseif curTab == "Titik" then
             setText(dropBtn, ("+ Tambah titik BLOCK (%d terpasang)\nX: hapus yang terakhir"):format(#P.Pts(P.BlockPts)))
             setText(seedPtBtn, ("+ Tambah titik SEED (%d terpasang)\nX: hapus yang terakhir"):format(#P.Pts(P.SeedPts)))
