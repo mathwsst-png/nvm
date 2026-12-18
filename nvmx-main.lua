@@ -57,7 +57,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.52"
+local N4TH_VERSION = "1.5.53"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
