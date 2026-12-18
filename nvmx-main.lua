@@ -1,5 +1,6 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.51"
+-- N4TH_VERSION = "1.5.52"
+--   * v1.5.52: siklus utama: (1) selama masih ada block di titik drop TIDAK tanam: break sampai stok habis (hanya lanjut tanam kalau break 4x berturut-turut tidak ada kemajuan); (2) panen fokus ambil block: tiap selesai satu baris / saat menunggu pohon matang, drop hasil panen langsung diambil, penuh 200 -> respawn -> drop di titik drop -> kembali ambil sisanya; (3) tanam berhenti seketika begitu block mencapai 200 (respawn + drop), tidak menunggu satu baris selesai.
 --   * v1.5.51: resume setelah jalan ulang: UI otomatis membuka tab mode terakhir (Farmable / Plant / Utama), mode dipulihkan lagi tepat sebelum START otomatis, dan tab Lain menampilkan diagnosa resume (file state, running, mode, hasil).
 --   * v1.5.50: Farmable tidak berhenti sendiri saat world belum terbaca setelah reconnect (menunggu masuk world dulu), jadi mode tidak hilang dan START manual di tab Utama tidak diperlukan.
 --   * v1.5.49: Farmable: block hasil break yang jatuh di area grid tidak lagi dianggap stok zona isi ulang (sebelumnya "tertahan zona" dan tidak pernah diambil kalau grid tumpang tindih dengan posisi isi ulang).
@@ -56,7 +57,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.51"
+local N4TH_VERSION = "1.5.52"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -1600,7 +1601,7 @@ local function plantStep(s, id)
         end
     end)
 
-    local function cond() return live() and pickSeed() ~= nil end
+    local function cond() return live() and pickSeed() ~= nil and not (P.DropDueNow and P.DropDueNow()) end -- v1.5.52: block 200 -> berhenti tanam, step() respawn + drop
     local function pendingInReach(cur)
         local n = 0
         for _, t in ipairs(list) do
@@ -2233,11 +2234,15 @@ local function routeDropCycle()
 end
 
 -- Ambil drop hasil panen sampai tidak ada lagi. Blok penuh (200) -> routeDropCycle lalu lanjut.
-local function collectHarvest()
+function P.DropDueNow() return dropDue() end
+
+local function collectHarvest(noWait)
     if not Snap or not Snap.ok then P.Status = "Daftar drop lama belum tercatat; ambil drop dilewati (aman)" return false end
     local blocks = harvestBlocks()
-    P.Status = "Panen selesai: menunggu drop jatuh..."
-    task.wait(1.0)
+    if not noWait then
+        P.Status = "Panen selesai: menunggu drop jatuh..."
+        task.wait(1.0)
+    end
     local cycles, tStart = 0, os.clock()
     while live() do
         local ok, result = collectLoop({
@@ -2265,6 +2270,13 @@ local function collectHarvest()
         end
     end
     return true
+end
+
+-- v1.5.52: ambil drop hasil panen yang ada SEKARANG (dipanggil tiap selesai satu baris / saat menunggu pohon matang)
+function P.CollectFreshNow()
+    if P.Config.CollectFirst == false or not Snap or not Snap.ok or dropDue() then return end
+    if #matchDrops(freshFilter(harvestBlocks()), os.clock(), false) == 0 then return end
+    collectHarvest(true)
 end
 
 -- Pergi ke titik drop, jatuhkan blok yang penuh.
@@ -3266,7 +3278,18 @@ local function step()
             breakPhase()
             if not live() then return end -- dihentikan: Post tetap BREAK, LANJUT meneruskan fase break
             -- stok masih ada tapi break berhenti (grid tidak bisa dipakai dll): jangan balik break terus-menerus
-            if dropStockId() then P.BreakStockOff = os.clock() + 120 end
+            -- v1.5.52: stok masih ada -> ulangi break (jangan tanam). Baru dilewati kalau 4x berturut-turut tanpa kemajuan.
+            if dropStockId() then
+                if P.Broken > (P.BreakProgMark or -1) then P.BreakFailN = 0 else P.BreakFailN = (P.BreakFailN or 0) + 1 end
+                P.BreakProgMark = P.Broken
+                if P.BreakFailN >= 4 then
+                    P.BreakFailN = 0
+                    P.BreakStockOff = os.clock() + 120
+                    P.Status = "Break macet 4x (tanpa kemajuan): tanam dulu, coba break lagi 2 menit lagi"
+                end
+            else
+                P.BreakFailN = 0
+            end
             if seedPointOk() and os.clock() >= (P.SeedFetchOffUntil or 0) and seedStockAt() > 0 then
                 fetchSeeds() -- seed hasil break diambil lagi dari titik seed untuk ditanam
                 if not live() then return end
@@ -3290,7 +3313,7 @@ local function step()
     if P.Phase == "PLANT" and P.Config.BreakPhase and s.grounded and os.clock() >= (P.BreakStockOff or 0)
         and breakReady() and breakStockReady() then
         P.Post = "BREAK"
-        P.Status = "Masih ada blok di titik drop: lanjut break dulu, belum tanam"
+        P.Status = "Masih ada blok di titik drop: break sampai habis dulu, belum tanam"
         return
     end
 
@@ -3348,6 +3371,10 @@ local function step()
         -- catat drop yang sudah ada SEBELUM panen mulai (supaya drop lama tidak ikut diambil)
         if not Snap or Snap.world ~= w.name then takeSnap() end
         local r, left, nextReady = harvestStep(s)
+        if live() and (r == "work" or r == "idle") then
+            P.CollectFreshNow() -- fokus ambil block hasil panen; penuh 200 -> respawn, drop, lanjut ambil sisa
+            if not live() then return end
+        end
         -- semua pohon seed fokus sudah terpanen (tidak ada yang siap maupun masih tumbuh):
         -- ambil dulu drop hasil panen sampai blok penuh, baru respawn.
         -- Pohon yang data waktunya tidak terbaca (nextReady nil) tidak ditunggu selamanya.
