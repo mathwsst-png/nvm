@@ -1,5 +1,7 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.48"
+-- N4TH_VERSION = "1.5.50"
+--   * v1.5.50: Farmable tidak berhenti sendiri saat world belum terbaca setelah reconnect (menunggu masuk world dulu), jadi mode tidak hilang dan START manual di tab Utama tidak diperlukan.
+--   * v1.5.49: Farmable: block hasil break yang jatuh di area grid tidak lagi dianggap stok zona isi ulang (sebelumnya "tertahan zona" dan tidak pernah diambil kalau grid tumpang tindih dengan posisi isi ulang).
 --   * v1.5.48: mode tab (Utama / Plant / Farmable) kini disimpan eksplisit di T0R_state.json dan dipulihkan setelah reconnect / jalan ulang, jadi Farmable tidak berubah jadi mode Utama.
 --   * v1.5.47: Farmable: zona titik drop tidak lagi "menelan" semua drop di dekat grid. Zona posisi isi ulang hanya menahan tumpukan stok block pilihan, zona titik seed hanya menahan seed; gems / seed hasil break / item lain di zona itu tetap diambil. Kartu info Farmable menampilkan jumlah drop di area grid, yang terkunci, yang tertahan zona, dan balasan server terakhir.
 --   * v1.5.46: TAB BARU "Farmable" (break saja): tandai posisi break + posisi isi ulang -> break block pilihan sampai habis di backpack -> isi ulang dari posisi isi ulang -> seed >= 200 langsung drop di titik seed (auto collect dimatikan selama drop) -> balik ke posisi break; tanpa tanam / panen. Auto Reconnect ikut aktif dan setelah masuk lagi langsung balik ke posisi break. Baris tab bisa digeser.
@@ -53,7 +55,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.48"
+local N4TH_VERSION = "1.5.50"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -2047,7 +2049,11 @@ local function inDropZone(d)
     if P.Config.FarmableMode then
         -- v1.5.47 Farmable: posisi isi ulang bisa dekat grid break. Zona isi ulang hanya menahan tumpukan stok
         -- block yang di-farm; zona titik seed hanya menahan seed. Gems / seed hasil break / item lain tetap diambil.
-        if inZone(P.DropPoint, d) and harvestBlocks()[d.id] then return true end
+        if inZone(P.DropPoint, d) and harvestBlocks()[d.id] then
+            -- v1.5.49: drop di area grid break = hasil break baru, bukan stok isi ulang
+            if P.GridArea and P.GridArea(d) then return false end
+            return true
+        end
         if inZone(P.SeedPoint, d) then
             local it = ItemDB[d.id]
             if type(it) == "table" and it.kind == "seed" then return true end
@@ -2699,6 +2705,10 @@ local function inGridArea(d, tiles)
     return false
 end
 
+function P.GridArea(d)
+    return P.GridTilesCur ~= nil and inGridArea(d, P.GridTilesCur)
+end
+
 -- sama seperti referensi: SEMUA drop (block, seed, gems, apa pun) di area tile grid diambil,
 -- kecuali yang ada di sekitar titik drop. blockId tidak dipakai lagi (dipertahankan demi kompatibilitas).
 local function gridFilter(blockId, tiles)
@@ -2867,7 +2877,7 @@ local function refillFromDrop(blockId)
     local before = invCount(blockId)
     P.Status = "Blok habis: isi ulang dari titik drop..."
     collectLoop({
-        filter = function(d) return d.id == blockId and inDropZone(d) end,
+        filter = function(d) return d.id == blockId and inZone(P.DropPoint, d) end,
         full = function() return invCount(blockId) >= 200 end,
         maxSec = 90, waitPending = true, label = "Isi ulang blok dari titik drop",
     })
@@ -3059,6 +3069,7 @@ local function breakPhase()
     if not ready then P.Status = "Fase break dilewati: " .. why return end
     if not hookInput() then P.Status = "WorldMenu.isDown tidak tersedia; fase break dilewati" return end
     local tiles = gridTiles()
+    P.GridTilesCur = tiles
     local t0, idle, homeFail, lastGf = os.clock(), 0, 0, nil
     local stopCollector = startGridCollector(tiles)
     P.Status = "Fase break: mulai"
@@ -3108,6 +3119,7 @@ local function breakPhase()
         collectLoop({ filter = lastGf, maxSec = 8, emptyRounds = 2, label = "Ambil drop terakhir" })
     end
     stopCollector()
+    P.GridTilesCur = nil
     releaseInput()
     Input.active = false
     MoveCond = live
@@ -3474,6 +3486,14 @@ function P.FarmableStep()
     local s = playerState()
     if not w or not s or s.dead then P.Status = "Menunggu karakter / world..." task.wait(0.3) return end
     if not s.grounded then task.wait(0.05) return end
+
+    -- v1.5.50: setelah reconnect nama world bisa kosong sebentar; tunggu, jangan hentikan mode Farmable
+    local wn = rawget(w, "name")
+    if type(wn) ~= "string" or wn == "" then
+        P.Status = "Farmable: menunggu masuk world..."
+        task.wait(0.5)
+        return
+    end
 
     local ready, why = breakReady()
     if not ready then P.FarmableFinish("Farmable: " .. tostring(why) .. " (tab Farmable / Break)") return end
