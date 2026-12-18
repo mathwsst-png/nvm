@@ -1,5 +1,6 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.46"
+-- N4TH_VERSION = "1.5.47"
+--   * v1.5.47: Farmable: zona titik drop tidak lagi "menelan" semua drop di dekat grid. Zona posisi isi ulang hanya menahan tumpukan stok block pilihan, zona titik seed hanya menahan seed; gems / seed hasil break / item lain di zona itu tetap diambil. Kartu info Farmable menampilkan jumlah drop di area grid, yang terkunci, yang tertahan zona, dan balasan server terakhir.
 --   * v1.5.46: TAB BARU "Farmable" (break saja): tandai posisi break + posisi isi ulang -> break block pilihan sampai habis di backpack -> isi ulang dari posisi isi ulang -> seed >= 200 langsung drop di titik seed (auto collect dimatikan selama drop) -> balik ke posisi break; tanpa tanam / panen. Auto Reconnect ikut aktif dan setelah masuk lagi langsung balik ke posisi break. Baris tab bisa digeser.
 --   * v1.5.45: TAB BARU "Plant" (mode tanam saja): respawn -> seed masuk backpack dari checkpoint -> tanam di semua dirt -> seed habis respawn lagi -> berhenti otomatis kalau semua dirt sudah terisi seed (tanpa panen / drop / break)
 --   * v1.5.44: tempat tanam penuh & seed masih sisa -> sisa seed di-drop di titik seed (lalu tunggu panen); fase tanam: kalau masih ada blok di titik drop -> break dulu, jangan tanam
@@ -51,7 +52,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.46"
+local N4TH_VERSION = "1.5.47"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -2042,6 +2043,16 @@ end
 
 -- zona titik drop blok DAN titik drop seed: tidak pernah diambil collector biasa
 local function inDropZone(d)
+    if P.Config.FarmableMode then
+        -- v1.5.47 Farmable: posisi isi ulang bisa dekat grid break. Zona isi ulang hanya menahan tumpukan stok
+        -- block yang di-farm; zona titik seed hanya menahan seed. Gems / seed hasil break / item lain tetap diambil.
+        if inZone(P.DropPoint, d) and harvestBlocks()[d.id] then return true end
+        if inZone(P.SeedPoint, d) then
+            local it = ItemDB[d.id]
+            if type(it) == "table" and it.kind == "seed" then return true end
+        end
+        return false
+    end
     return inZone(P.DropPoint, d) or inZone(P.SeedPoint, d)
 end
 
@@ -2962,15 +2973,19 @@ local function startGridCollector(tiles)
                 if not s or s.dead then return end
                 local cx, cy, now, n = s.x, s.y - 0.475, os.clock(), 0
                 local list = Drops.list
-                local inArea, blocked = 0, 0
+                local inArea, blocked, zoned = 0, 0, 0
                 for i = #list, 1, -1 do
                     local d = list[i]
+                    if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
+                        and inDropZone(d) and inGridArea(d, tiles) then
+                        zoned = zoned + 1
+                    end
                     if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
                         and not inDropZone(d) and inGridArea(d, tiles) then
                         inArea = inArea + 1
                         if d.armed == false or d.pending or d.display then blocked = blocked + 1 end
                     end
-                    P.AreaInfo = ("drop di area grid: %d (terkunci: %d)"):format(inArea, blocked)
+                    P.AreaInfo = ("drop di area grid: %d (terkunci: %d, tertahan zona: %d)"):format(inArea, blocked, zoned)
                     if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" and (d.n or 0) > 0
                         and not d.taking and not d.pending and not d.display and (d.armed ~= false or d.id == 112)
                         and not inDropZone(d) and not (DropFail[d.uid] and now < DropFail[d.uid]) then
@@ -4886,11 +4901,11 @@ local function buildUI()
         P.Config.SeedId = nextB and (nextB + 1) or nil -- block dipilih lewat seed pasangannya (id block + 1)
     end
     local fBlockBtn = button(pF, "Block: Auto", 0, 156, IW, 28, C.card2, cycleBlock)
-    local fCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 190), Size = UDim2.fromOffset(IW, 72) }, pF)
+    local fCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 188), Size = UDim2.fromOffset(IW, 76) }, pF)
     round(fCard, 8)
     local fInfo = new("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 64),
-        Text = "-", TextSize = 10, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 3), Size = UDim2.fromOffset(IW - 20, 70),
+        Text = "-", TextSize = 9, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, fCard)
 
@@ -5204,9 +5219,10 @@ local function buildUI()
             else for _, sd in ipairs(P.seedList()) do nSeedF = nSeedF + invCount(sd) end end
             local gridF = 0
             for _ in pairs(P.Grid) do gridF = gridF + 1 end
-            setText(fInfo, ("Mode: %s | Grid: %d tile\nBreak: %d | Place: %d\nSeed di backpack: %d | di-drop: %d%s"):format(
+            setText(fInfo, ("Mode: %s | Grid: %d tile\nBreak: %d | Place: %d\nSeed di backpack: %d | di-drop: %d\n%s\nCollect gagal: %d %s"):format(
                 fr and "Farmable (jalan)" or "Farmable", gridF, P.Broken, P.Placed, nSeedF, P.SeedDropped or 0,
-                (P.POResult and not running) and ("\n" .. tostring(P.POResult)) or ""))
+                (P.POResult and not running) and tostring(P.POResult) or tostring(P.AreaInfo or "-"),
+                P.CollectFail or 0, tostring(P.CollectInfo or ""):sub(1, 70)))
         elseif curTab == "Titik" then
             setText(dropBtn, dropPointOk() and ("Titik drop (%d,%d) hadap %s\nketuk: ganti"):format(P.DropPoint.x, P.DropPoint.y, faceText(P.DropPoint)) or "Set titik drop\n(posisi + arah hadap)")
             setText(seedPtBtn, seedPointOk() and ("Titik drop SEED (%d,%d) hadap %s\nketuk: ganti"):format(P.SeedPoint.x, P.SeedPoint.y, faceText(P.SeedPoint)) or "Set titik drop SEED\n(posisi + arah hadap)")
