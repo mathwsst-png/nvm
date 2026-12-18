@@ -1,5 +1,6 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.50"
+-- N4TH_VERSION = "1.5.51"
+--   * v1.5.51: Farmable: Seed>Box OFF bawaan; catatan aksi terakhir ke file T0R_farm_<UserId>.log; kalau terputus < 2 menit setelah mulai, Farmable tidak jalan sendiri lagi
 --   * v1.5.50: info versi & catatan update (ketuk versi di header); cek GitHub otomatis tiap 10 menit, tampil "TERSEDIA" kalau ada versi baru
 --   * v1.5.49: tab Farmable: auto farm grid + seed 200 ke Donation Box + isi ulang block dari tile isi-ulang; pindah mode farm/tanam bersih
 --   * v1.5.48: lanjut otomatis setelah rejoin hanya ditentukan saklar di tab Lain; alasan tampil di status
@@ -55,7 +56,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.50"
+local N4TH_VERSION = "1.5.51"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -3284,12 +3285,23 @@ end
 -- ===================== AUTO FARMABLE (v1.5.49) =====================
 -- Auto farm di grid sendiri: place + break di tile pilihan, ambil drop, seed >= batas langsung ke Donation Box,
 -- block menipis -> ambil dari tile isi-ulang. Semua dipasang di P.Farm (tanpa local baru: batas 200 local).
-P.Farm = { On = false, Grid = {}, Pos = nil, BlockId = nil, SeedBox = true, BoxAt = 200, Refill = false, RefillAt = 20,
+P.Farm = { On = false, Grid = {}, Pos = nil, BlockId = nil, SeedBox = false, BoxAt = 200, Refill = false, RefillAt = 20,
     RefillTiles = {}, Donated = 0, Rounds = 0, BoxOffUntil = 0, Busy = false, Msg = "-" }
+
+function P.Farm.LogFile() return "T0R_farm_" .. tostring(LocalPlayer.UserId) .. ".log" end
+
+-- catatan aksi terakhir (60 baris) supaya kelihatan apa yang terjadi tepat sebelum terputus
+function P.Farm.Log(msg)
+    local F = P.Farm
+    F.LogBuf = F.LogBuf or {}
+    F.LogBuf[#F.LogBuf + 1] = os.date("%H:%M:%S") .. " " .. tostring(msg)
+    if #F.LogBuf > 60 then table.remove(F.LogBuf, 1) end
+    if type(writefile) == "function" then pcall(writefile, P.Farm.LogFile(), table.concat(F.LogBuf, "\n")) end
+end
 
 function P.Farm.Snapshot()
     local F = P.Farm
-    return { on = F.On, grid = F.Grid, pos = F.Pos, blockId = F.BlockId, seedBox = F.SeedBox, boxAt = F.BoxAt,
+    return { ver = 2, since = F.Since, on = F.On, grid = F.Grid, pos = F.Pos, blockId = F.BlockId, seedBox = F.SeedBox, boxAt = F.BoxAt,
         refill = F.Refill, refillAt = F.RefillAt, tiles = F.RefillTiles, donated = F.Donated }
 end
 
@@ -3307,8 +3319,20 @@ function P.Farm.Restore(d)
         end
     end
     F.On = d.on == true
+    F.Since = tonumber(d.since)
     F.BlockId = tonumber(d.blockId)
-    if type(d.seedBox) == "boolean" then F.SeedBox = d.seedBox end
+    if d.ver == 2 and type(d.seedBox) == "boolean" then F.SeedBox = d.seedBox end -- simpanan lama: tetap OFF
+    -- terputus kurang dari 2 menit setelah START: jangan jalan sendiri lagi (bisa kena kick berulang)
+    if F.On and F.Since and os.time() - F.Since < 120 then
+        F.On, F.Halted = false, true
+        local last = ""
+        pcall(function()
+            local lines = tostring(readfile(P.Farm.LogFile())):split("\n")
+            last = table.concat(lines, " | ", max(1, #lines - 2), #lines)
+        end)
+        F.Msg = "Farmable dihentikan: terputus < 2 menit setelah mulai. Log: " .. last
+        P.Status = F.Msg
+    end
     if type(d.refill) == "boolean" then F.Refill = d.refill end
     F.BoxAt = max(1, min(200, floor(tonumber(d.boxAt) or 200)))
     F.RefillAt = max(1, min(200, floor(tonumber(d.refillAt) or 20)))
@@ -3419,6 +3443,9 @@ function P.Farm.NetAsk(tbl)
     local seq = F.Seq
     tbl.seq = seq
     F.Inbox[seq] = nil
+    local sent = {}
+    for k, v in pairs(tbl) do sent[#sent + 1] = k .. "=" .. tostring(v) end
+    P.Farm.Log("NET donation.send " .. table.concat(sent, ","))
     local okS, errS = pcall(Net.donation.send, tbl)
     if not okS then return nil, "send gagal: " .. tostring(errS) end
     local t0 = os.clock()
@@ -3547,6 +3574,13 @@ function P.Farm.Step()
     if not hookInput() then P.Status = "Farmable: WorldMenu.isDown tidak tersedia" task.wait(1) return end
     local stopCollector = startGridCollector(tiles)
     local idle, homeFail, lastGf = 0, 0, nil
+    task.spawn(function() -- catat setiap perubahan status (place / break / jalan / donasi)
+        local last
+        while live() and F.On do
+            if P.Status ~= last then last = P.Status P.Farm.Log(last) end
+            task.wait(0.4)
+        end
+    end)
     while live() and F.On do
         local blockId = P.Farm.Block()
         if not blockId then
@@ -3607,6 +3641,9 @@ function P.Farm.Step()
 end
 
 function P.Farm.Start()
+    P.Farm.Halted, P.Farm.Since = false, os.time()
+    P.Farm.Log(("START block=%s pos=%s grid=%d seedBox=%s refill=%s"):format(tostring(P.Farm.BlockId), P.Farm.Pos and (P.Farm.Pos.x .. "," .. P.Farm.Pos.y) or "-",
+        #P.Farm.Tiles(), tostring(P.Farm.SeedBox), tostring(P.Farm.Refill)))
     -- serah-terima bersih: kalau mode tanam sedang jalan, hentikan dulu (P.Start menunggu loop lama selesai)
     if P.Running and not P.Farm.On then P.Stop() end
     P.Farm.On = true
@@ -4431,7 +4468,7 @@ function P.LoadState()
     -- v1.5.48: simpanan versi lama: saklar lanjut otomatis dinyalakan sekali lagi
     if (tonumber(data.v) or 1) < 2 then P.Config.AutoResume = true end
     -- satu-satunya penentu adalah saklar "Lanjut otomatis setelah rejoin"
-    return P.HasState == true
+    return P.HasState == true and not P.Farm.Halted
 end
 
 task.spawn(function()
@@ -4446,6 +4483,7 @@ end)
 ---------------------------------------------------------------------
 -- v1.5.50: riwayat singkat + cek versi GitHub (hanya membaca, tidak memasang)
 P.Changelog = {
+    "v1.5.51: Farmable: Seed>Box OFF bawaan, catatan aksi terakhir (T0R_farm.log), berhenti otomatis kalau terputus cepat",
     "v1.5.50: info versi & catatan update (ketuk versi di header)",
     "v1.5.49: tab Farmable (auto farm grid, seed 200 ke Donation Box, isi ulang block)",
     "v1.5.48: lanjut otomatis setelah rejoin ditentukan saklar di tab Lain",
