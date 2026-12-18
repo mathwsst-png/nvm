@@ -1,5 +1,6 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.47"
+-- N4TH_VERSION = "1.5.48"
+--   * v1.5.48: mode tab (Utama / Plant / Farmable) kini disimpan eksplisit di T0R_state.json dan dipulihkan setelah reconnect / jalan ulang, jadi Farmable tidak berubah jadi mode Utama.
 --   * v1.5.47: Farmable: zona titik drop tidak lagi "menelan" semua drop di dekat grid. Zona posisi isi ulang hanya menahan tumpukan stok block pilihan, zona titik seed hanya menahan seed; gems / seed hasil break / item lain di zona itu tetap diambil. Kartu info Farmable menampilkan jumlah drop di area grid, yang terkunci, yang tertahan zona, dan balasan server terakhir.
 --   * v1.5.46: TAB BARU "Farmable" (break saja): tandai posisi break + posisi isi ulang -> break block pilihan sampai habis di backpack -> isi ulang dari posisi isi ulang -> seed >= 200 langsung drop di titik seed (auto collect dimatikan selama drop) -> balik ke posisi break; tanpa tanam / panen. Auto Reconnect ikut aktif dan setelah masuk lagi langsung balik ke posisi break. Baris tab bisa digeser.
 --   * v1.5.45: TAB BARU "Plant" (mode tanam saja): respawn -> seed masuk backpack dari checkpoint -> tanam di semua dirt -> seed habis respawn lagi -> berhenti otomatis kalau semua dirt sudah terisi seed (tanpa panen / drop / break)
@@ -52,7 +53,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.47"
+local N4TH_VERSION = "1.5.48"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -4051,6 +4052,7 @@ local function stateSnapshot()
     for sid in pairs(P.Got) do got[#got + 1] = sid end
     return {
         v = 1, running = P.Running and true or false, phase = P.Phase, post = P.Post,
+        mode = P.Config.FarmableMode and "farmable" or (P.Config.PlantOnlyMode and "plant" or "main"),
         collectDone = P.CollectDone and true or false, harvestMark = P.HarvestMark, hasState = P.HasState and true or false,
         world = (P.RJ and P.RJ.last ~= "" and P.RJ.last) or (Refs.World and Refs.World.name) or nil,
         cfg = cfg, got = got, grid = P.Grid, drop = P.DropPoint, seed = P.SeedPoint, brk = P.BreakPoint, title = P.Title,
@@ -4076,6 +4078,13 @@ function P.LoadState()
     if P.RJ and P.RJ.last == "" and type(data.world) == "string" and data.world ~= "" then P.RJ.last = data.world end
     for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
         if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
+    end
+    if data.mode == "farmable" then
+        P.Config.FarmableMode, P.Config.PlantOnlyMode = true, false
+    elseif data.mode == "plant" then
+        P.Config.FarmableMode, P.Config.PlantOnlyMode = false, true
+    elseif data.mode == "main" then
+        P.Config.FarmableMode, P.Config.PlantOnlyMode = false, false
     end
     local function pt(x) return type(x) == "table" and type(x.x) == "number" and type(x.y) == "number" and x or nil end
     P.DropPoint = P.DropPoint or pt(data.drop)
