@@ -1,5 +1,6 @@
 -- T-0R | Auto Plant Cycle
--- N4TH_VERSION = "1.5.50"
+-- N4TH_VERSION = "1.5.51"
+--   * v1.5.51: resume setelah jalan ulang: UI otomatis membuka tab mode terakhir (Farmable / Plant / Utama), mode dipulihkan lagi tepat sebelum START otomatis, dan tab Lain menampilkan diagnosa resume (file state, running, mode, hasil).
 --   * v1.5.50: Farmable tidak berhenti sendiri saat world belum terbaca setelah reconnect (menunggu masuk world dulu), jadi mode tidak hilang dan START manual di tab Utama tidak diperlukan.
 --   * v1.5.49: Farmable: block hasil break yang jatuh di area grid tidak lagi dianggap stok zona isi ulang (sebelumnya "tertahan zona" dan tidak pernah diambil kalau grid tumpang tindih dengan posisi isi ulang).
 --   * v1.5.48: mode tab (Utama / Plant / Farmable) kini disimpan eksplisit di T0R_state.json dan dipulihkan setelah reconnect / jalan ulang, jadi Farmable tidak berubah jadi mode Utama.
@@ -55,7 +56,7 @@
 -- Kontrol: tombol di layar, atau getgenv().N4TH_Plant.Start() / .Stop() / .Config
 
 local G = (getgenv and getgenv()) or _G
-local N4TH_VERSION = "1.5.50"
+local N4TH_VERSION = "1.5.51"
 local UPDATE_URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/main/nvmx-main.lua"
 -- v1.5.43: ditutup lewat tombol X -> semua jalan ulang (Auto Execute / queue_on_teleport) berhenti di sini
 if G.N4TH_Closed then
@@ -4088,13 +4089,16 @@ function P.SaveState()
 end
 
 function P.LoadState()
+    P.ResumeInfo = "readfile tidak tersedia"
     if type(readfile) ~= "function" then return false end
     if type(isfile) == "function" then
         local okI, has = pcall(isfile, STATE_FILE)
-        if not (okI and has) then return false end
+        if not (okI and has) then P.ResumeInfo = "file state TIDAK ada (tidak ada yang dilanjutkan)" return false end
     end
     local ok, data = pcall(function() return HttpService:JSONDecode(readfile(STATE_FILE)) end)
-    if not ok or type(data) ~= "table" then return false end
+    if not ok or type(data) ~= "table" then P.ResumeInfo = "file state rusak / tidak terbaca" return false end
+    P.LoadedMode, P.LoadedRunning = data.mode, data.running
+    P.ResumeInfo = ("file ok | running=%s | mode=%s | hasState=%s"):format(tostring(data.running), tostring(data.mode), tostring(data.hasState))
     if P.RJ and P.RJ.last == "" and type(data.world) == "string" and data.world ~= "" then P.RJ.last = data.world end
     for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
         if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
@@ -5158,11 +5162,11 @@ local function buildUI()
         end)
         rjLbl = note(pO, "-", 218, 54)
     end
-    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.fromOffset(IW, 42) }, pO)
+    local updCard = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 36), Size = UDim2.fromOffset(IW, 50), ClipsDescendants = true }, pO)
     round(updCard, 8)
     local updLbl = new("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(IW - 20, 34), Text = "-",
-        TextSize = 11, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 2), Size = UDim2.fromOffset(IW - 16, 46), Text = "-",
+        TextSize = 8, TextColor3 = C.text, Font = Enum.Font.Gotham, TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, updCard)
 
@@ -5265,7 +5269,7 @@ local function buildUI()
         elseif curTab == "Lain" then
             local tm = P.Tm or {}
             local function sec(v) return v and ("%.0fs"):format(v) or "-" end
-            setText(updLbl, "Update: " .. tostring(P.UpdateStatus)
+            setText(updLbl, "Resume: " .. tostring(P.ResumeInfo or "-") .. "\nUpdate: " .. tostring(P.UpdateStatus)
                 .. ("\nStart (sejak script jalan): tunggu game %s | UI %s | data siap %s"):format(sec(tm.wait), sec(tm.ui), sec(tm.boot)))
             if rjLbl and P.RJ then
                 setText(rjLbl, ("Reconnect: %s\nMasuk lagi: %dx | World: %s | AFK ping: %d\nJalan ulang: %s\n%s"):format(
@@ -5274,6 +5278,7 @@ local function buildUI()
         end
     end
 
+    P.ShowTab = showTab
     showTab(pages[G.N4TH_PlantTab or ""] and G.N4TH_PlantTab or "Utama")
     if G.N4TH_PlantMin then setMinimized(true) end
     task.spawn(function()
@@ -5307,11 +5312,29 @@ function P.Boot()
     local okL, r = pcall(P.LoadState)
     if okL then wasRunning = r end
     P.StateLoaded = true
+    local function modeTab()
+        if P.Config.FarmableMode then return "Farmable" end
+        if P.Config.PlantOnlyMode then return "Plant" end
+        return "Utama"
+    end
+    -- buka tab sesuai mode terakhir supaya tidak salah menekan START di tab lain
+    if P.ShowTab then pcall(P.ShowTab, modeTab()) end
     if P.Config.AutoStart then
         P.Start()
     elseif wasRunning and P.Config.AutoResume ~= false and P.HasState then
-        P.Status = "Lanjut otomatis dari tahap terakhir sebelum disconnect..."
-        task.delay(2, function() if alive() and not P.Running then P.Start() end end)
+        P.Status = "Lanjut otomatis (" .. modeTab() .. ") dari tahap terakhir sebelum disconnect..."
+        P.ResumeInfo = tostring(P.ResumeInfo) .. " | LANJUT " .. modeTab()
+        task.delay(2, function()
+            if alive() and not P.Running then
+                -- pulihkan mode dari file tepat sebelum start (jaga-jaga kalau berubah selama 2 dtk)
+                if P.LoadedMode == "farmable" then P.Config.FarmableMode, P.Config.PlantOnlyMode = true, false
+                elseif P.LoadedMode == "plant" then P.Config.FarmableMode, P.Config.PlantOnlyMode = false, true
+                elseif P.LoadedMode == "main" then P.Config.FarmableMode, P.Config.PlantOnlyMode = false, false end
+                P.Start()
+            end
+        end)
+    else
+        P.ResumeInfo = tostring(P.ResumeInfo) .. " | tidak lanjut otomatis (running=" .. tostring(wasRunning) .. ", hasState=" .. tostring(P.HasState) .. ", AutoResume=" .. tostring(P.Config.AutoResume) .. ")"
     end
 end
 
