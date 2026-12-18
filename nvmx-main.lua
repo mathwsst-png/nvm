@@ -4128,7 +4128,7 @@ function P.LoadState()
     P.ResumeInfo = ("file ok | running=%s | mode=%s | hasState=%s"):format(tostring(data.running), tostring(data.mode), tostring(data.hasState))
     if P.RJ and P.RJ.last == "" and type(data.world) == "string" and data.world ~= "" then P.RJ.last = data.world end
     for k, v in pairs(type(data.cfg) == "table" and data.cfg or {}) do
-        if P.Config[k] ~= nil or k == "SeedId" then P.Config[k] = v end
+        if k ~= "AutoResume" and (P.Config[k] ~= nil or k == "SeedId") then P.Config[k] = v end
     end
     if data.mode == "farmable" then
         P.Config.FarmableMode, P.Config.PlantOnlyMode = true, false
@@ -5152,6 +5152,7 @@ local function buildUI()
         end)
         rb.TextSize = 11
         paintResume()
+        P.RepaintResume = paintResume
     end
     local rjLbl
     do
@@ -5339,6 +5340,7 @@ function P.Boot()
     local okL, r = pcall(P.LoadState)
     if okL then wasRunning = r end
     P.StateLoaded = true
+    if P.RepaintResume then pcall(P.RepaintResume) end
     local function modeTab()
         if P.Config.FarmableMode then return "Farmable" end
         if P.Config.PlantOnlyMode then return "Plant" end
