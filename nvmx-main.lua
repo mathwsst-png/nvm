@@ -14,6 +14,10 @@ end
 notify("Loot Scanner", "Script JALAN")
 
 local function main()
+    -- matikan instance lama kalau skrip dijalankan ulang tanpa menutup
+    local genv = (getgenv and getgenv()) or _G
+    if genv.LootScannerKill then pcall(genv.LootScannerKill) end
+
     local Players = game:GetService("Players")
     local UIS = game:GetService("UserInputService")
     local RS = game:GetService("ReplicatedStorage")
@@ -101,9 +105,9 @@ local function main()
         })
     end
 
-    local function sideButton(page, text)
+    local function sideButton(page, text, xOff)
         return mk("TextButton", page, {
-            Size = UDim2.new(0, 58, 0, 28), Position = UDim2.new(1, -58, 0, 0),
+            Size = UDim2.new(0, 58, 0, 28), Position = UDim2.new(1, xOff or -58, 0, 0),
             BackgroundColor3 = C_BTN, TextColor3 = WHITE, Text = text,
             Font = Enum.Font.Gotham, TextSize = 13, BorderSizePixel = 0,
         })
@@ -203,8 +207,9 @@ local function main()
     end
 
     -- ===== isi tab Loot =====
-    local lootSearch = inputBox(pages.Loot, "Cari nama loot...", 64)
-    local clearBtn = sideButton(pages.Loot, "Hapus")
+    local lootSearch = inputBox(pages.Loot, "Cari nama loot...", 124)
+    local tracerBtn = sideButton(pages.Loot, "Garis", -120)
+    local clearBtn = sideButton(pages.Loot, "Hapus", -58)
     local lootInfo = infoLabel(pages.Loot)
     local lootList = newList(pages.Loot, 52)
 
@@ -249,14 +254,35 @@ local function main()
         return nil
     end
 
-    -- ===== MARKER (outline kuning, tembus tembok, terlihat dari jauh) =====
+    -- ===== MARKER =====
+    -- 1) Highlight kuning (outline tembus tembok) untuk 30 item terdekat
+    -- 2) Penanda di layar: titik + nama + jarak, menempel ke tepi layar kalau
+    --    item di luar pandangan / di belakang, plus garis dari bawah layar (opsional)
     local YELLOW = Color3.fromRGB(255, 255, 0)
+    local BLACK = Color3.fromRGB(0, 0, 0)
+    local RunService = game:GetService("RunService")
+    local MAX_SHOW, MAX_HL = 60, 30
+
+    for _, n in ipairs({"LootMarks", "LootOverlay"}) do
+        local o = parentGui:FindFirstChild(n)
+        if o then o:Destroy() end
+    end
+
     local holder = Instance.new("Folder")
     holder.Name = "LootMarks"
     holder.Parent = parentGui
-    local marks = {}        -- instance -> {hl, bb, label, name}
+
+    local overlay = Instance.new("ScreenGui")
+    overlay.Name = "LootOverlay"
+    overlay.ResetOnSpawn = false
+    overlay.IgnoreGuiInset = true
+    overlay.DisplayOrder = 10
+    overlay.Parent = parentGui
+
+    local marks = {}        -- instance -> data marker
     local markedNames = {}  -- nama loot yang ditandai (item baru ikut ditandai)
     local markCount = 0
+    local tracerOn = true
 
     local function anchorPart(inst)
         if inst:IsA("BasePart") then return inst end
@@ -264,20 +290,27 @@ local function main()
         return inst:FindFirstChildWhichIsA("BasePart", true)
     end
 
+    local function markPos(m)
+        local pt = m.part
+        if pt and pt.Parent then return pt.Position end
+        if m.inst and m.inst.Parent then return posOf(m.inst) end
+        return nil
+    end
+
     local function unmark(inst)
         local m = marks[inst]
         if not m then return end
         marks[inst] = nil
         markCount = markCount - 1
-        if m.hl then pcall(function() m.hl:Destroy() end) end
-        if m.bb then pcall(function() m.bb:Destroy() end) end
+        for _, k in ipairs({"hl", "dot", "lbl", "line"}) do
+            if m[k] then pcall(function() m[k]:Destroy() end) end
+        end
     end
 
     local function mark(inst)
         if marks[inst] or not inst.Parent then return end
-        local m = {name = inst.Name}
+        local m = {name = inst.Name, inst = inst, dist = 1e9, show = true}
 
-        -- outline + isi kuning, AlwaysOnTop = tembus tembok
         local okH, hl = pcall(function()
             local h = Instance.new("Highlight")
             h.Adornee = inst
@@ -291,32 +324,45 @@ local function main()
         end)
         if okH then m.hl = hl end
 
-        -- label nama + jarak di atas item (tetap tampil walau sangat jauh)
-        local part = anchorPart(inst)
-        if part then
-            local okB, bb = pcall(function()
-                local b = Instance.new("BillboardGui")
-                b.Adornee = part
-                b.AlwaysOnTop = true
-                b.Size = UDim2.new(0, 160, 0, 34)
-                b.StudsOffset = Vector3.new(0, 3, 0)
-                b.MaxDistance = math.huge
-                b.Parent = holder
-                local lb = Instance.new("TextLabel")
-                lb.Size = UDim2.new(1, 0, 1, 0)
-                lb.BackgroundTransparency = 1
-                lb.TextColor3 = YELLOW
-                lb.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-                lb.TextStrokeTransparency = 0
-                lb.Font = Enum.Font.GothamBold
-                lb.TextSize = 16
-                lb.Text = inst.Name
-                lb.Parent = b
-                m.label = lb
-                return b
-            end)
-            if okB then m.bb = bb end
-        end
+        m.part = anchorPart(inst)
+        pcall(function()
+            local line = Instance.new("Frame")
+            line.AnchorPoint = Vector2.new(0.5, 0.5)
+            line.BackgroundColor3 = YELLOW
+            line.BackgroundTransparency = 0.25
+            line.BorderSizePixel = 0
+            line.Visible = false
+            line.Parent = overlay
+            m.line = line
+
+            local dot = Instance.new("Frame")
+            dot.Size = UDim2.fromOffset(14, 14)
+            dot.AnchorPoint = Vector2.new(0.5, 0.5)
+            dot.BackgroundColor3 = YELLOW
+            dot.BorderSizePixel = 0
+            dot.Rotation = 45
+            dot.Visible = false
+            dot.Parent = overlay
+            local st = Instance.new("UIStroke")
+            st.Color = BLACK
+            st.Thickness = 2
+            st.Parent = dot
+            m.dot = dot
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.fromOffset(200, 18)
+            lbl.AnchorPoint = Vector2.new(0.5, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.TextColor3 = YELLOW
+            lbl.TextStrokeColor3 = BLACK
+            lbl.TextStrokeTransparency = 0
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 14
+            lbl.Text = inst.Name
+            lbl.Visible = false
+            lbl.Parent = overlay
+            m.lbl = lbl
+        end)
 
         marks[inst] = m
         markCount = markCount + 1
@@ -327,24 +373,97 @@ local function main()
         markedNames = {}
     end
 
-    -- perbarui jarak di label & bersihkan marker yang itemnya sudah hilang
+    -- tiap 0.5 detik: hitung jarak, urutkan, hanya yang terdekat yang digambar
     task.spawn(function()
         while alive do
             local me = myPos()
+            local arr = {}
             for inst, m in pairs(marks) do
                 if not inst.Parent then
                     unmark(inst)
-                elseif m.label and m.bb and m.bb.Adornee then
-                    local txt = m.name
-                    if me then
-                        local d = (m.bb.Adornee.Position - me).Magnitude
-                        txt = txt .. string.format("  [%d]", math.floor(d + 0.5))
+                else
+                    local mp = markPos(m)
+                    if mp and me then
+                        m.dist = (mp - me).Magnitude
+                    else
+                        m.dist = 1e9
                     end
-                    m.label.Text = txt
+                    arr[#arr + 1] = m
+                end
+            end
+            table.sort(arr, function(a, b) return a.dist < b.dist end)
+            for i, m in ipairs(arr) do
+                m.show = i <= MAX_SHOW
+                if m.hl then m.hl.Enabled = i <= MAX_HL end
+                if m.lbl then
+                    if m.dist < 1e9 then
+                        m.lbl.Text = string.format("%s  [%d]", m.name, math.floor(m.dist + 0.5))
+                    else
+                        m.lbl.Text = m.name
+                    end
                 end
             end
             task.wait(0.5)
         end
+    end)
+
+    -- tiap frame: posisikan penanda di layar
+    local function drawStep()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        local cx, cy = vp.X / 2, vp.Y / 2
+        local margin = 40
+        for _, m in pairs(marks) do
+            local wp = markPos(m)
+            if m.dot and m.show and wp then
+                local v = cam:WorldToViewportPoint(wp)
+                local px, py = v.X, v.Y
+                local behind = v.Z < 0
+                local off = behind or px < margin or px > vp.X - margin
+                    or py < margin or py > vp.Y - margin
+                if off then
+                    local dx, dy = px - cx, py - cy
+                    if behind then dx, dy = -dx, -dy end
+                    if math.abs(dx) < 1 and math.abs(dy) < 1 then dy = -1 end
+                    local kx = dx ~= 0 and (cx - margin) / math.abs(dx) or math.huge
+                    local ky = dy ~= 0 and (cy - margin) / math.abs(dy) or math.huge
+                    local k = math.min(kx, ky)
+                    px, py = cx + dx * k, cy + dy * k
+                end
+                local sz = off and 22 or 14
+                if m.dotSize ~= sz then
+                    m.dotSize = sz
+                    m.dot.Size = UDim2.fromOffset(sz, sz)
+                end
+                m.dot.Position = UDim2.fromOffset(px, py)
+                m.dot.Visible = true
+                -- label dijaga tetap di dalam layar
+                local lx = math.clamp(px, 110, math.max(110, vp.X - 110))
+                local ly = py + 14
+                if py > vp.Y - 50 then ly = py - 32 end
+                m.lbl.Position = UDim2.fromOffset(lx, ly)
+                m.lbl.Visible = true
+                if tracerOn then
+                    local ax, ay = cx, vp.Y - 4
+                    local tx, ty = px - ax, py - ay
+                    local len = math.sqrt(tx * tx + ty * ty)
+                    m.line.Size = UDim2.fromOffset(len, 2)
+                    m.line.Position = UDim2.fromOffset(ax + tx / 2, ay + ty / 2)
+                    m.line.Rotation = math.deg(math.atan2(ty, tx))
+                    m.line.Visible = true
+                else
+                    m.line.Visible = false
+                end
+            elseif m.dot then
+                m.dot.Visible = false
+                m.lbl.Visible = false
+                m.line.Visible = false
+            end
+        end
+    end
+    local renderConn = RunService.RenderStepped:Connect(function()
+        pcall(drawStep)
     end)
 
     -- ===== TAB LOOT =====
@@ -422,6 +541,21 @@ local function main()
                     markedNames[n] = true
                     expanded[n] = true
                     for _, it in ipairs(items) do mark(it) end
+                    local me2 = myPos()
+                    if me2 then
+                        local best = math.huge
+                        for _, it in ipairs(items) do
+                            local pp = posOf(it)
+                            if pp then
+                                local d = (pp - me2).Magnitude
+                                if d < best then best = d end
+                            end
+                        end
+                        if best > 1500 and best < math.huge then
+                            notify("Loot Scanner", n .. " terdekat " .. math.floor(best)
+                                .. " stud (area lain). Ikuti titik di tepi layar.")
+                        end
+                    end
                 end
                 lootRender()
             end)
@@ -431,7 +565,8 @@ local function main()
                 for _, it in ipairs(items) do
                     local p = posOf(it)
                     local dist = (p and me) and (p - me).Magnitude or math.huge
-                    rows[#rows + 1] = {p = p, dist = dist, inst = it}
+                    rows[#rows + 1] = {p = p, dist = dist, inst = it,
+                        area = (it.Parent and it.Parent ~= source) and it.Parent.Name or nil}
                 end
                 table.sort(rows, function(a, b) return a.dist < b.dist end)
                 for i, r in ipairs(rows) do
@@ -446,6 +581,7 @@ local function main()
                     else
                         txt = "   " .. i .. ") posisi tidak diketahui"
                     end
+                    if r.area then txt = txt .. "  <" .. r.area .. ">" end
                     if marks[r.inst] then txt = "[*]" .. txt end
                     row(lootList, txt, order, false, function()
                         if marks[r.inst] then unmark(r.inst) else mark(r.inst) end
@@ -482,6 +618,11 @@ local function main()
     end
 
     lootSearch:GetPropertyChangedSignal("Text"):Connect(lootRender)
+    tracerBtn.BackgroundColor3 = C_ACTIVE
+    tracerBtn.MouseButton1Click:Connect(function()
+        tracerOn = not tracerOn
+        tracerBtn.BackgroundColor3 = tracerOn and C_ACTIVE or C_BTN
+    end)
     clearBtn.MouseButton1Click:Connect(function()
         clearMarks()
         lootRender()
@@ -620,13 +761,17 @@ local function main()
         end
     end)
 
-    closeBtn.MouseButton1Click:Connect(function()
+    local function shutdown()
         alive = false
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        pcall(function() renderConn:Disconnect() end)
         clearMarks()
         pcall(function() holder:Destroy() end)
-        gui:Destroy()
-    end)
+        pcall(function() overlay:Destroy() end)
+        pcall(function() gui:Destroy() end)
+    end
+    closeBtn.MouseButton1Click:Connect(shutdown)
+    genv.LootScannerKill = shutdown
 
     notify("Loot Scanner", "Siap dipakai")
 end
