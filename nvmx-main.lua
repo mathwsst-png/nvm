@@ -1,6 +1,7 @@
--- Loot Scanner UI (Workspace.Loot)
--- Fitur: daftar loot per nama + jumlah, kolom search, ketuk nama untuk lihat
--- posisi & jarak tiap item, tombol Refresh, auto-update saat loot muncul/hilang.
+-- Loot Scanner (UI bertab)
+-- Tab Loot  : daftar loot per nama + jumlah, search, detail posisi & jarak
+-- Tab Cari  : cari nama apa saja di seluruh game (Workspace/ReplicatedStorage/Player)
+-- Tab Folder: pilih folder sumber loot dari daftar folder, atau ketik namanya
 
 local function notify(title, text)
     pcall(function()
@@ -12,290 +13,501 @@ local function notify(title, text)
 end
 notify("Loot Scanner", "Script JALAN")
 
-local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
-local lp = Players.LocalPlayer
+local function main()
+    local Players = game:GetService("Players")
+    local UIS = game:GetService("UserInputService")
+    local RS = game:GetService("ReplicatedStorage")
+    local lp = Players.LocalPlayer
 
--- ===== cari folder Loot =====
-local lootFolder = workspace:FindFirstChild("Loot") or workspace:FindFirstChild("Loot", true)
-if not lootFolder then
-    notify("Loot Scanner", "Folder 'Loot' tidak ditemukan di Workspace")
-    return
-end
-
--- ===== parent GUI =====
-local parentGui
-pcall(function() if gethui then parentGui = gethui() end end)
-if not parentGui then
-    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
-    if ok and cg then parentGui = cg end
-end
-if not parentGui then parentGui = lp:WaitForChild("PlayerGui") end
-
-local old = parentGui:FindFirstChild("LootScannerGui")
-if old then old:Destroy() end
-
-local gui = Instance.new("ScreenGui")
-gui.Name = "LootScannerGui"
-gui.ResetOnSpawn = false
-gui.Parent = parentGui
-
--- ===== kerangka UI =====
-local main = Instance.new("Frame", gui)
-main.Size = UDim2.new(0, 320, 0, 380)
-main.Position = UDim2.new(0, 20, 0.2, 0)
-main.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
-main.BorderSizePixel = 0
-
-local title = Instance.new("TextLabel", main)
-title.Size = UDim2.new(1, -150, 0, 32)
-title.Position = UDim2.new(0, 8, 0, 0)
-title.BackgroundTransparency = 1
-title.Text = "Loot Scanner"
-title.TextColor3 = Color3.fromRGB(255, 255, 255)
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Font = Enum.Font.GothamBold
-title.TextSize = 16
-
-local function mkBtn(text, xOff, w)
-    local b = Instance.new("TextButton", main)
-    b.Size = UDim2.new(0, w, 0, 24)
-    b.Position = UDim2.new(1, xOff, 0, 4)
-    b.Text = text
-    b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
-    b.TextColor3 = Color3.fromRGB(255, 255, 255)
-    b.Font = Enum.Font.Gotham
-    b.TextSize = 13
-    b.BorderSizePixel = 0
-    return b
-end
-local closeBtn = mkBtn("X", -32, 28)
-local minBtn = mkBtn("-", -64, 28)
-local refreshBtn = mkBtn("Refresh", -134, 66)
-
-local search = Instance.new("TextBox", main)
-search.Size = UDim2.new(1, -16, 0, 28)
-search.Position = UDim2.new(0, 8, 0, 36)
-search.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
-search.TextColor3 = Color3.fromRGB(255, 255, 255)
-search.PlaceholderText = "Cari nama loot..."
-search.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
-search.Text = ""
-search.ClearTextOnFocus = false
-search.Font = Enum.Font.Gotham
-search.TextSize = 14
-search.BorderSizePixel = 0
-
-local info = Instance.new("TextLabel", main)
-info.Size = UDim2.new(1, -16, 0, 18)
-info.Position = UDim2.new(0, 8, 0, 68)
-info.BackgroundTransparency = 1
-info.TextColor3 = Color3.fromRGB(170, 170, 180)
-info.TextXAlignment = Enum.TextXAlignment.Left
-info.Font = Enum.Font.Gotham
-info.TextSize = 12
-info.Text = ""
-
-local list = Instance.new("ScrollingFrame", main)
-list.Size = UDim2.new(1, -16, 1, -96)
-list.Position = UDim2.new(0, 8, 0, 90)
-list.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
-list.BorderSizePixel = 0
-list.ScrollBarThickness = 5
-list.CanvasSize = UDim2.new(0, 0, 0, 0)
-
-local layout = Instance.new("UIListLayout", list)
-layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Padding = UDim.new(0, 2)
-layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-    list.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 6)
-end)
-
--- ===== geser jendela (drag lewat judul) =====
-do
-    local dragging, dragStart, startPos
-    title.Active = true
-    title.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = main.Position
-        end
-    end)
-    UIS.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                                      startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end)
-    UIS.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-end
-
--- ===== logika scan =====
-local expanded = {}   -- nama -> true kalau detailnya dibuka
-
-local function posOf(inst)
-    if inst:IsA("Model") then
-        local ok, cf = pcall(function() return inst:GetPivot() end)
-        if ok then return cf.Position end
-    elseif inst:IsA("BasePart") then
-        return inst.Position
+    -- ===== parent GUI =====
+    local parentGui
+    pcall(function() if gethui then parentGui = gethui() end end)
+    if not parentGui then
+        local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+        if ok and cg then parentGui = cg end
     end
-    return nil
-end
+    if not parentGui then parentGui = lp:WaitForChild("PlayerGui") end
 
-local function myPos()
-    local ch = lp.Character
-    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-    return hrp and hrp.Position or nil
-end
+    local old = parentGui:FindFirstChild("LootScannerTabs")
+    if old then old:Destroy() end
 
--- kumpulkan item loot (Folder di dalam Loot ikut ditelusuri)
-local function collect()
-    local groups, total = {}, 0
-    local function walk(parent)
-        for _, c in ipairs(parent:GetChildren()) do
-            if c:IsA("Folder") then
-                walk(c)
-            else
-                local g = groups[c.Name]
-                if not g then
-                    g = {}
-                    groups[c.Name] = g
-                end
-                g[#g + 1] = c
-                total = total + 1
-            end
-        end
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "LootScannerTabs"
+    gui.ResetOnSpawn = false
+    gui.Parent = parentGui
+
+    local alive = true
+
+    -- ===== helper UI =====
+    local WHITE = Color3.fromRGB(255, 255, 255)
+    local C_BG = Color3.fromRGB(22, 22, 26)
+    local C_LIST = Color3.fromRGB(30, 30, 36)
+    local C_HEAD = Color3.fromRGB(48, 48, 58)
+    local C_ROW = Color3.fromRGB(36, 36, 44)
+    local C_BTN = Color3.fromRGB(55, 55, 65)
+    local C_ACTIVE = Color3.fromRGB(60, 110, 200)
+    local C_INPUT = Color3.fromRGB(40, 40, 48)
+
+    local function mk(class, parent, props)
+        local o = Instance.new(class)
+        for k, v in pairs(props) do o[k] = v end
+        o.Parent = parent
+        return o
     end
-    walk(lootFolder)
-    return groups, total
-end
 
-local function clearList()
-    for _, c in ipairs(list:GetChildren()) do
-        if c:IsA("GuiObject") then c:Destroy() end
-    end
-end
-
-local function mkRow(text, order, isHeader)
-    local r = Instance.new(isHeader and "TextButton" or "TextLabel")
-    r.Size = UDim2.new(1, -6, 0, isHeader and 28 or 20)
-    r.LayoutOrder = order
-    r.BackgroundColor3 = isHeader and Color3.fromRGB(48, 48, 58) or Color3.fromRGB(34, 34, 40)
-    r.BorderSizePixel = 0
-    r.TextColor3 = Color3.fromRGB(255, 255, 255)
-    r.TextXAlignment = Enum.TextXAlignment.Left
-    r.Font = isHeader and Enum.Font.GothamSemibold or Enum.Font.Gotham
-    r.TextSize = isHeader and 14 or 12
-    r.Text = text
-    r.Parent = list
-    return r
-end
-
-local busy = false
-local function render()
-    if busy then return end
-    busy = true
-
-    local groups, total = collect()
-    local q = string.lower(search.Text or "")
-    local me = myPos()
-
-    local names = {}
-    for n in pairs(groups) do
-        if q == "" or string.find(string.lower(n), q, 1, true) then
-            names[#names + 1] = n
-        end
-    end
-    table.sort(names)
-
-    clearList()
-    local order = 0
-    local shownItems = 0
-
-    for _, n in ipairs(names) do
-        local items = groups[n]
-        shownItems = shownItems + #items
-        order = order + 1
-        local open = expanded[n]
-        local header = mkRow((open and "v " or "> ") .. n .. "   x" .. #items, order, true)
-        header.MouseButton1Click:Connect(function()
-            expanded[n] = not expanded[n]
-            render()
+    local function newList(page, top)
+        local sf = mk("ScrollingFrame", page, {
+            Size = UDim2.new(1, 0, 1, -top), Position = UDim2.new(0, 0, 0, top),
+            BackgroundColor3 = C_LIST, BorderSizePixel = 0, ScrollBarThickness = 5,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+        })
+        local lay = mk("UIListLayout", sf, {
+            SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2),
+        })
+        lay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            sf.CanvasSize = UDim2.new(0, 0, 0, lay.AbsoluteContentSize.Y + 6)
         end)
+        return sf
+    end
 
-        if open then
-            local rows = {}
-            for _, it in ipairs(items) do
-                local p = posOf(it)
-                local dist = (p and me) and (p - me).Magnitude or math.huge
-                rows[#rows + 1] = {p = p, dist = dist}
-            end
-            table.sort(rows, function(a, b) return a.dist < b.dist end)
-            for i, r in ipairs(rows) do
-                order = order + 1
-                local txt
-                if r.p then
-                    txt = string.format("   %d) %d, %d, %d", i,
-                        math.floor(r.p.X + 0.5), math.floor(r.p.Y + 0.5), math.floor(r.p.Z + 0.5))
-                    if r.dist ~= math.huge then
-                        txt = txt .. string.format("   (%d stud)", math.floor(r.dist + 0.5))
-                    end
-                else
-                    txt = "   " .. i .. ") posisi tidak diketahui"
-                end
-                mkRow(txt, order, false)
-            end
+    local function clear(sf)
+        for _, c in ipairs(sf:GetChildren()) do
+            if c:IsA("GuiObject") then c:Destroy() end
         end
     end
 
-    info.Text = #names .. " jenis | " .. shownItems .. " dari " .. total .. " item"
-    busy = false
-end
+    local function row(sf, text, order, header, onClick, height)
+        local b = mk("TextButton", sf, {
+            Size = UDim2.new(1, -6, 0, height or (header and 28 or 22)),
+            LayoutOrder = order,
+            BackgroundColor3 = header and C_HEAD or C_ROW,
+            BorderSizePixel = 0, TextColor3 = WHITE,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Font = header and Enum.Font.GothamSemibold or Enum.Font.Gotham,
+            TextSize = header and 14 or 12, Text = text,
+            AutoButtonColor = false, TextWrapped = true,
+        })
+        if onClick then b.MouseButton1Click:Connect(onClick) end
+        return b
+    end
 
--- ===== interaksi =====
-refreshBtn.MouseButton1Click:Connect(function()
-    render()
-    notify("Loot Scanner", "Di-refresh")
-end)
-search:GetPropertyChangedSignal("Text"):Connect(render)
+    local function inputBox(page, ph, widthMinus)
+        return mk("TextBox", page, {
+            Size = UDim2.new(1, -widthMinus, 0, 28), Position = UDim2.new(0, 0, 0, 0),
+            BackgroundColor3 = C_INPUT, TextColor3 = WHITE,
+            PlaceholderText = ph, PlaceholderColor3 = Color3.fromRGB(150, 150, 150),
+            Text = "", ClearTextOnFocus = false, Font = Enum.Font.Gotham,
+            TextSize = 14, BorderSizePixel = 0,
+        })
+    end
 
-local minimized = false
-minBtn.MouseButton1Click:Connect(function()
-    minimized = not minimized
-    list.Visible = not minimized
-    search.Visible = not minimized
-    info.Visible = not minimized
-    main.Size = minimized and UDim2.new(0, 320, 0, 34) or UDim2.new(0, 320, 0, 380)
-end)
+    local function sideButton(page, text)
+        return mk("TextButton", page, {
+            Size = UDim2.new(0, 58, 0, 28), Position = UDim2.new(1, -58, 0, 0),
+            BackgroundColor3 = C_BTN, TextColor3 = WHITE, Text = text,
+            Font = Enum.Font.Gotham, TextSize = 13, BorderSizePixel = 0,
+        })
+    end
 
-local alive = true
-closeBtn.MouseButton1Click:Connect(function()
-    alive = false
-    gui:Destroy()
-end)
+    local function infoLabel(page)
+        return mk("TextLabel", page, {
+            Size = UDim2.new(1, 0, 0, 18), Position = UDim2.new(0, 0, 0, 31),
+            BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(170, 170, 180),
+            TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.Gotham,
+            TextSize = 12, Text = "", TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+    end
 
--- auto-update saat ada loot baru / hilang (ditunda agar tidak berat)
-local pending = false
-local function schedule()
-    if pending or not alive then return end
-    pending = true
-    task.delay(1, function()
-        pending = false
-        if alive and gui.Parent then render() end
+    local function copy(s)
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, s)
+            notify("Disalin", s)
+        else
+            notify("Path", s)
+        end
+    end
+
+    -- ===== jendela =====
+    local win = mk("Frame", gui, {
+        Size = UDim2.new(0, 340, 0, 420), Position = UDim2.new(0, 20, 0.15, 0),
+        BackgroundColor3 = C_BG, BorderSizePixel = 0,
+    })
+
+    local title = mk("TextLabel", win, {
+        Size = UDim2.new(1, -80, 0, 32), Position = UDim2.new(0, 8, 0, 0),
+        BackgroundTransparency = 1, Text = "Loot Scanner", TextColor3 = WHITE,
+        TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold,
+        TextSize = 16, Active = true,
+    })
+
+    local function topBtn(text, xOff)
+        return mk("TextButton", win, {
+            Size = UDim2.new(0, 28, 0, 24), Position = UDim2.new(1, xOff, 0, 4),
+            Text = text, BackgroundColor3 = C_BTN, TextColor3 = WHITE,
+            Font = Enum.Font.Gotham, TextSize = 13, BorderSizePixel = 0,
+        })
+    end
+    local closeBtn = topBtn("X", -32)
+    local minBtn = topBtn("-", -64)
+
+    -- drag lewat judul
+    do
+        local dragging, dragStart, startPos
+        title.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPos = win.Position
+            end
+        end)
+        UIS.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch) then
+                local d = input.Position - dragStart
+                win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+                                         startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            end
+        end)
+        UIS.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
+        end)
+    end
+
+    -- ===== tab =====
+    local tabNames = {"Loot", "Cari", "Folder"}
+    local pages, tabBtns = {}, {}
+
+    local function showTab(n)
+        for k, p in pairs(pages) do p.Visible = (k == n) end
+        for k, b in pairs(tabBtns) do
+            b.BackgroundColor3 = (k == n) and C_ACTIVE or C_BTN
+        end
+    end
+
+    for i, n in ipairs(tabNames) do
+        tabBtns[n] = mk("TextButton", win, {
+            Size = UDim2.new(1 / 3, -6, 0, 26),
+            Position = UDim2.new((i - 1) / 3, 4, 0, 34),
+            Text = n, BackgroundColor3 = C_BTN, TextColor3 = WHITE,
+            Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
+        })
+        pages[n] = mk("Frame", win, {
+            Size = UDim2.new(1, -16, 1, -70), Position = UDim2.new(0, 8, 0, 66),
+            BackgroundTransparency = 1, Visible = false,
+        })
+        tabBtns[n].MouseButton1Click:Connect(function() showTab(n) end)
+    end
+
+    -- ===== isi tab Loot =====
+    local lootSearch = inputBox(pages.Loot, "Cari nama loot...", 0)
+    local lootInfo = infoLabel(pages.Loot)
+    local lootList = newList(pages.Loot, 52)
+
+    -- ===== isi tab Cari =====
+    local cariBox = inputBox(pages.Cari, "Cari nama apa saja...", 64)
+    local cariBtn = sideButton(pages.Cari, "Cari")
+    local cariInfo = infoLabel(pages.Cari)
+    local cariList = newList(pages.Cari, 52)
+
+    -- ===== isi tab Folder =====
+    local fBox = inputBox(pages.Folder, "Nama folder sumber (mis. Loot)", 64)
+    local fBtn = sideButton(pages.Folder, "Set")
+    local fInfo = infoLabel(pages.Folder)
+    local fList = newList(pages.Folder, 52)
+
+    showTab("Loot")
+    notify("Loot Scanner", "UI dibuat")
+
+    -- ===== util data =====
+    local function posOf(inst)
+        if inst:IsA("Model") then
+            local ok, cf = pcall(function() return inst:GetPivot() end)
+            if ok then return cf.Position end
+        elseif inst:IsA("BasePart") then
+            return inst.Position
+        end
+        return nil
+    end
+
+    local function myPos()
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        return hrp and hrp.Position or nil
+    end
+
+    local function findByName(name)
+        if name == "" then return nil end
+        for _, root in ipairs({workspace, RS}) do
+            local f = root:FindFirstChild(name) or root:FindFirstChild(name, true)
+            if f then return f end
+        end
+        return nil
+    end
+
+    -- ===== TAB LOOT =====
+    local source = nil
+    local sourceName = "Loot"
+    local conns = {}
+    local expanded = {}
+    local lootRender
+    local setSource
+
+    local function collect()
+        local groups, total = {}, 0
+        local function walk(parent)
+            for _, c in ipairs(parent:GetChildren()) do
+                if c:IsA("Folder") then
+                    walk(c)
+                else
+                    local g = groups[c.Name]
+                    if not g then
+                        g = {}
+                        groups[c.Name] = g
+                    end
+                    g[#g + 1] = c
+                    total = total + 1
+                end
+            end
+        end
+        walk(source)
+        return groups, total
+    end
+
+    local rendering = false
+    lootRender = function()
+        if rendering or not alive then return end
+        rendering = true
+        clear(lootList)
+
+        if not source or not source.Parent then
+            lootInfo.Text = "Folder '" .. sourceName .. "' belum ditemukan, mencari ulang... (atau pilih di tab Folder)"
+            rendering = false
+            return
+        end
+
+        local groups, total = collect()
+        local q = string.lower(lootSearch.Text or "")
+        local me = myPos()
+
+        local names = {}
+        for n in pairs(groups) do
+            if q == "" or string.find(string.lower(n), q, 1, true) then
+                names[#names + 1] = n
+            end
+        end
+        table.sort(names)
+
+        local order, shown = 0, 0
+        for _, n in ipairs(names) do
+            local items = groups[n]
+            shown = shown + #items
+            order = order + 1
+            local open = expanded[n]
+            row(lootList, (open and "v " or "> ") .. n .. "   x" .. #items, order, true, function()
+                expanded[n] = not expanded[n]
+                lootRender()
+            end)
+
+            if open then
+                local rows = {}
+                for _, it in ipairs(items) do
+                    local p = posOf(it)
+                    local dist = (p and me) and (p - me).Magnitude or math.huge
+                    rows[#rows + 1] = {p = p, dist = dist}
+                end
+                table.sort(rows, function(a, b) return a.dist < b.dist end)
+                for i, r in ipairs(rows) do
+                    order = order + 1
+                    local txt
+                    if r.p then
+                        txt = string.format("   %d) %d, %d, %d", i,
+                            math.floor(r.p.X + 0.5), math.floor(r.p.Y + 0.5), math.floor(r.p.Z + 0.5))
+                        if r.dist ~= math.huge then
+                            txt = txt .. string.format("  (%d stud)", math.floor(r.dist + 0.5))
+                        end
+                    else
+                        txt = "   " .. i .. ") posisi tidak diketahui"
+                    end
+                    row(lootList, txt, order, false)
+                end
+            end
+        end
+
+        lootInfo.Text = source.Name .. " | " .. #names .. " jenis | " .. shown .. "/" .. total .. " item"
+        rendering = false
+    end
+
+    local pending = false
+    local function schedule()
+        if pending or not alive then return end
+        pending = true
+        task.delay(1, function()
+            pending = false
+            if alive then lootRender() end
+        end)
+    end
+
+    setSource = function(inst)
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        conns = {}
+        source = inst
+        sourceName = inst.Name
+        conns[#conns + 1] = inst.DescendantAdded:Connect(schedule)
+        conns[#conns + 1] = inst.DescendantRemoving:Connect(schedule)
+        expanded = {}
+        lootRender()
+        notify("Loot Scanner", "Sumber: " .. inst:GetFullName())
+    end
+
+    lootSearch:GetPropertyChangedSignal("Text"):Connect(lootRender)
+
+    -- cari folder sumber terus sampai ketemu (folder bisa dimuat belakangan)
+    task.spawn(function()
+        local warned = false
+        while alive do
+            if not source or not source.Parent then
+                local f = findByName(sourceName)
+                if f then
+                    setSource(f)
+                else
+                    lootRender()
+                    if not warned then
+                        warned = true
+                        notify("Loot Scanner", "Folder '" .. sourceName .. "' belum ada, mencari terus...")
+                    end
+                end
+            end
+            task.wait(3)
+        end
     end)
-end
-lootFolder.DescendantAdded:Connect(schedule)
-lootFolder.DescendantRemoving:Connect(schedule)
 
-render()
-notify("Loot Scanner", "Siap: " .. info.Text)
+    -- ===== TAB CARI =====
+    local searchId = 0
+    local function doSearch()
+        searchId = searchId + 1
+        local my = searchId
+        local q = string.lower(cariBox.Text or "")
+        clear(cariList)
+        if q == "" then
+            cariInfo.Text = "Ketik nama dulu"
+            return
+        end
+        cariInfo.Text = "Mencari..."
+        local me = myPos()
+        local results, checked, order = 0, 0, 0
+        local LIMIT = 200
+
+        for _, root in ipairs({workspace, RS, lp}) do
+            for _, child in ipairs(root:GetChildren()) do
+                local ok, desc = pcall(function() return child:GetDescendants() end)
+                local pool = ok and desc or {}
+                pool[#pool + 1] = child
+                for _, d in ipairs(pool) do
+                    if my ~= searchId or not alive then return end
+                    checked = checked + 1
+                    if string.find(string.lower(d.Name), q, 1, true)
+                        and not d:IsDescendantOf(gui) then
+                        results = results + 1
+                        if results <= LIMIT then
+                            order = order + 1
+                            local full = d:GetFullName()
+                            local p = posOf(d)
+                            local line1 = d.Name .. " <" .. d.ClassName .. ">"
+                            if p and me then
+                                line1 = line1 .. string.format("  (%d stud)", math.floor((p - me).Magnitude + 0.5))
+                            end
+                            row(cariList, line1 .. "\n" .. full, order, false, function() copy(full) end, 38)
+                        end
+                    end
+                    if checked % 400 == 0 then
+                        cariInfo.Text = "Mencari... " .. checked .. " diperiksa, " .. results .. " hasil"
+                        task.wait()
+                    end
+                end
+            end
+        end
+        local extra = results > LIMIT and (" (ditampilkan " .. LIMIT .. ")") or ""
+        cariInfo.Text = results .. " hasil" .. extra .. " | " .. checked .. " diperiksa | ketuk = salin path"
+    end
+
+    cariBtn.MouseButton1Click:Connect(function() task.spawn(doSearch) end)
+    cariBox.FocusLost:Connect(function(enter) if enter then task.spawn(doSearch) end end)
+
+    -- ===== TAB FOLDER =====
+    local function refreshFolders()
+        clear(fList)
+        local order, n = 0, 0
+        local function walk(parent, depth)
+            if depth > 3 or n > 300 then return end
+            for _, c in ipairs(parent:GetChildren()) do
+                if c:IsA("Folder") then
+                    n = n + 1
+                    order = order + 1
+                    row(fList, string.rep("   ", depth - 1) .. c.Name .. "  (" .. #c:GetChildren() .. ")",
+                        order, false, function()
+                            setSource(c)
+                            showTab("Loot")
+                        end)
+                    walk(c, depth + 1)
+                end
+            end
+        end
+        order = order + 1
+        row(fList, "Workspace", order, true)
+        walk(workspace, 1)
+        order = order + 1
+        row(fList, "ReplicatedStorage", order, true)
+        walk(RS, 1)
+        fInfo.Text = n .. " folder | ketuk folder = jadikan sumber loot"
+    end
+
+    local function setByName()
+        local name = string.gsub(fBox.Text or "", "^%s*(.-)%s*$", "%1")
+        local f = findByName(name)
+        if f then
+            setSource(f)
+            showTab("Loot")
+        else
+            notify("Loot Scanner", "Folder '" .. name .. "' tidak ditemukan")
+        end
+    end
+    fBtn.MouseButton1Click:Connect(setByName)
+    fBox.FocusLost:Connect(function(enter) if enter then setByName() end end)
+
+    tabBtns.Folder.MouseButton1Click:Connect(refreshFolders)
+    refreshFolders()
+
+    -- ===== minimize & tutup =====
+    local minimized = false
+    minBtn.MouseButton1Click:Connect(function()
+        minimized = not minimized
+        for _, n in ipairs(tabNames) do
+            tabBtns[n].Visible = not minimized
+        end
+        if minimized then
+            for _, p in pairs(pages) do p.Visible = false end
+            win.Size = UDim2.new(0, 340, 0, 34)
+        else
+            win.Size = UDim2.new(0, 340, 0, 420)
+            showTab("Loot")
+        end
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        alive = false
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        gui:Destroy()
+    end)
+
+    notify("Loot Scanner", "Siap dipakai")
+end
+
+local ok, err = xpcall(main, function(e) return tostring(e) end)
+if not ok then
+    notify("Loot Scanner ERROR", string.sub(tostring(err), 1, 180))
+    pcall(function() setclipboard(tostring(err)) end)
+end
