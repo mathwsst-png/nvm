@@ -692,21 +692,35 @@ local function main()
         cariInfo.Text = "Mencari..."
         local me = myPos()
         local results, checked, order = 0, 0, 0
+        local inWorldCount = 0
         local LIMIT = 200
 
         local function visit(d)
             checked = checked + 1
             if matchObj(d, q) and not d:IsDescendantOf(gui) and not d:IsDescendantOf(overlay) then
                 results = results + 1
+                if d:IsDescendantOf(workspace) then inWorldCount = inWorldCount + 1 end
                 if results <= LIMIT then
                     order = order + 1
                     local full = d:GetFullName()
-                    local pp = posOf(d)
+                    local inWorld = d:IsDescendantOf(workspace)
                     local line1 = d.Name .. " <" .. d.ClassName .. ">"
-                    if pp and me then
-                        line1 = line1 .. string.format("  (%d stud)", math.floor((pp - me).Magnitude + 0.5))
+                    if inWorld then
+                        local pp = posOf(d)
+                        if pp and me then
+                            line1 = line1 .. string.format("  (%d stud)", math.floor((pp - me).Magnitude + 0.5))
+                        end
+                    else
+                        line1 = "[bukan di dunia] " .. line1
                     end
-                    row(cariList, line1 .. "\n" .. full, order, false, function() copy(full); mark(d) end, 38)
+                    row(cariList, line1 .. "\n" .. full, order, false, function()
+                        copy(full)
+                        if inWorld then
+                            mark(d)
+                        else
+                            notify("Loot Scanner", "Ini data/preview di luar Workspace, tidak ada di map. Tidak ditandai.")
+                        end
+                    end, 38)
                 end
             end
             if checked % 400 == 0 then
@@ -743,7 +757,7 @@ local function main()
         if results == 0 then
             cariInfo.Text = "Tidak ada hasil | " .. checked .. " diperiksa | coba Pantau"
         else
-            cariInfo.Text = results .. " hasil" .. extra .. " | " .. checked .. " diperiksa | ketuk = salin + tandai"
+            cariInfo.Text = results .. " hasil" .. extra .. " | " .. inWorldCount .. " di dunia | " .. checked .. " diperiksa"
         end
     end
 
