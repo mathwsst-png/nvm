@@ -214,8 +214,9 @@ local function main()
     local lootList = newList(pages.Loot, 52)
 
     -- ===== isi tab Cari =====
-    local cariBox = inputBox(pages.Cari, "Cari nama apa saja...", 64)
-    local cariBtn = sideButton(pages.Cari, "Cari")
+    local cariBox = inputBox(pages.Cari, "Cari nama apa saja...", 124)
+    local cariBtn = sideButton(pages.Cari, "Cari", -120)
+    local pantauBtn = sideButton(pages.Cari, "Pantau", -58)
     local cariInfo = infoLabel(pages.Cari)
     local cariList = newList(pages.Cari, 52)
 
@@ -243,6 +244,12 @@ local function main()
         local ch = lp.Character
         local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
         return hrp and hrp.Position or nil
+    end
+
+    -- huruf kecil, tanpa spasi/_/-/. : "Golden Sleigh Bell" cocok dengan "GoldenSleighBell"
+    local function norm(str)
+        local r = string.gsub(string.lower(tostring(str)), "[%s_%-%.]", "")
+        return r
     end
 
     local function findByName(name)
@@ -514,12 +521,12 @@ local function main()
                 for _, it in ipairs(g) do mark(it) end
             end
         end
-        local q = string.lower(lootSearch.Text or "")
+        local q = norm(lootSearch.Text or "")
         local me = myPos()
 
         local names = {}
         for n in pairs(groups) do
-            if q == "" or string.find(string.lower(n), q, 1, true) then
+            if q == "" or string.find(norm(n), q, 1, true) then
                 names[#names + 1] = n
             end
         end
@@ -651,10 +658,32 @@ local function main()
 
     -- ===== TAB CARI =====
     local searchId = 0
+
+    local function nameHit(str, q)
+        return string.find(norm(str), q, 1, true) ~= nil
+    end
+
+    -- cocok lewat nama, nilai StringValue, atau atribut teks pada Model/Tool
+    local function matchObj(d, q)
+        if nameHit(d.Name, q) then return true end
+        local c = d.ClassName
+        if c == "StringValue" then
+            return nameHit(d.Value, q)
+        elseif c == "Model" or c == "Tool" then
+            local ok, at = pcall(function() return d:GetAttributes() end)
+            if ok then
+                for _, v in pairs(at) do
+                    if type(v) == "string" and nameHit(v, q) then return true end
+                end
+            end
+        end
+        return false
+    end
+
     local function doSearch()
         searchId = searchId + 1
         local my = searchId
-        local q = string.lower(cariBox.Text or "")
+        local q = norm(cariBox.Text or "")
         clear(cariList)
         if q == "" then
             cariInfo.Text = "Ketik nama dulu"
@@ -665,38 +694,117 @@ local function main()
         local results, checked, order = 0, 0, 0
         local LIMIT = 200
 
-        for _, root in ipairs({workspace, RS, lp}) do
-            for _, child in ipairs(root:GetChildren()) do
-                local ok, desc = pcall(function() return child:GetDescendants() end)
-                local pool = ok and desc or {}
-                pool[#pool + 1] = child
-                for _, d in ipairs(pool) do
-                    if my ~= searchId or not alive then return end
-                    checked = checked + 1
-                    if string.find(string.lower(d.Name), q, 1, true)
-                        and not d:IsDescendantOf(gui) then
-                        results = results + 1
-                        if results <= LIMIT then
-                            order = order + 1
-                            local full = d:GetFullName()
-                            local p = posOf(d)
-                            local line1 = d.Name .. " <" .. d.ClassName .. ">"
-                            if p and me then
-                                line1 = line1 .. string.format("  (%d stud)", math.floor((p - me).Magnitude + 0.5))
-                            end
-                            row(cariList, line1 .. "\n" .. full, order, false, function() copy(full); mark(d) end, 38)
-                        end
+        local function visit(d)
+            checked = checked + 1
+            if matchObj(d, q) and not d:IsDescendantOf(gui) and not d:IsDescendantOf(overlay) then
+                results = results + 1
+                if results <= LIMIT then
+                    order = order + 1
+                    local full = d:GetFullName()
+                    local pp = posOf(d)
+                    local line1 = d.Name .. " <" .. d.ClassName .. ">"
+                    if pp and me then
+                        line1 = line1 .. string.format("  (%d stud)", math.floor((pp - me).Magnitude + 0.5))
                     end
-                    if checked % 400 == 0 then
-                        cariInfo.Text = "Mencari... " .. checked .. " diperiksa, " .. results .. " hasil"
-                        task.wait()
+                    row(cariList, line1 .. "\n" .. full, order, false, function() copy(full); mark(d) end, 38)
+                end
+            end
+            if checked % 400 == 0 then
+                cariInfo.Text = "Mencari... " .. checked .. " diperiksa, " .. results .. " hasil"
+                task.wait()
+            end
+        end
+
+        local roots = {workspace, RS, lp, game:GetService("Lighting"), game:GetService("ReplicatedFirst")}
+        for _, root in ipairs(roots) do
+            for _, child in ipairs(root:GetChildren()) do
+                if my ~= searchId or not alive then return end
+                visit(child)
+                local ok, desc = pcall(function() return child:GetDescendants() end)
+                if ok then
+                    for _, d in ipairs(desc) do
+                        if my ~= searchId or not alive then return end
+                        visit(d)
                     end
                 end
             end
         end
+        if type(getnilinstances) == "function" then
+            local ok, nl = pcall(getnilinstances)
+            if ok and type(nl) == "table" then
+                for _, d in ipairs(nl) do
+                    if my ~= searchId or not alive then return end
+                    visit(d)
+                end
+            end
+        end
+
         local extra = results > LIMIT and (" (ditampilkan " .. LIMIT .. ")") or ""
-        cariInfo.Text = results .. " hasil" .. extra .. " | " .. checked .. " diperiksa | ketuk = salin path"
+        if results == 0 then
+            cariInfo.Text = "Tidak ada hasil | " .. checked .. " diperiksa | coba Pantau"
+        else
+            cariInfo.Text = results .. " hasil" .. extra .. " | " .. checked .. " diperiksa | ketuk = salin + tandai"
+        end
     end
+
+    -- ===== PANTAU: beri tahu & tandai otomatis saat item dengan nama itu muncul =====
+    local watch = {}
+    local watchConn
+
+    local function ancestorMarked(inst)
+        local par = inst.Parent
+        while par and par ~= workspace do
+            if marks[par] then return true end
+            par = par.Parent
+        end
+        return false
+    end
+
+    local function watchCheck(inst)
+        if marks[inst] then return end
+        if not (inst:IsA("Model") or inst:IsA("BasePart") or inst:IsA("Tool")) then return end
+        if inst:IsDescendantOf(gui) then return end
+        local nm = norm(inst.Name)
+        for _, w in ipairs(watch) do
+            if string.find(nm, w, 1, true) then
+                if not ancestorMarked(inst) then
+                    mark(inst)
+                    notify("Loot Scanner", "DITEMUKAN: " .. inst.Name .. "  " .. inst:GetFullName())
+                end
+                return
+            end
+        end
+    end
+
+    watchConn = workspace.DescendantAdded:Connect(function(d)
+        if #watch > 0 then pcall(watchCheck, d) end
+    end)
+
+    pantauBtn.MouseButton1Click:Connect(function()
+        local q = norm(cariBox.Text or "")
+        if q == "" then
+            watch = {}
+            cariInfo.Text = "Daftar pantauan dikosongkan"
+            notify("Loot Scanner", "Pantauan dikosongkan")
+            return
+        end
+        for _, w in ipairs(watch) do
+            if w == q then
+                notify("Loot Scanner", "Sudah dipantau")
+                return
+            end
+        end
+        watch[#watch + 1] = q
+        cariInfo.Text = "Dipantau: " .. table.concat(watch, ", ")
+        notify("Loot Scanner", "Memantau '" .. cariBox.Text .. "'. Ada notifikasi + penanda kalau muncul.")
+        task.spawn(function()
+            for i, d in ipairs(workspace:GetDescendants()) do
+                if not alive then return end
+                pcall(watchCheck, d)
+                if i % 400 == 0 then task.wait() end
+            end
+        end)
+    end)
 
     cariBtn.MouseButton1Click:Connect(function() task.spawn(doSearch) end)
     cariBox.FocusLost:Connect(function(enter) if enter then task.spawn(doSearch) end end)
@@ -765,6 +873,7 @@ local function main()
         alive = false
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         pcall(function() renderConn:Disconnect() end)
+        pcall(function() watchConn:Disconnect() end)
         clearMarks()
         pcall(function() holder:Destroy() end)
         pcall(function() overlay:Destroy() end)
