@@ -203,7 +203,8 @@ local function main()
     end
 
     -- ===== isi tab Loot =====
-    local lootSearch = inputBox(pages.Loot, "Cari nama loot...", 0)
+    local lootSearch = inputBox(pages.Loot, "Cari nama loot...", 64)
+    local clearBtn = sideButton(pages.Loot, "Hapus")
     local lootInfo = infoLabel(pages.Loot)
     local lootList = newList(pages.Loot, 52)
 
@@ -248,6 +249,104 @@ local function main()
         return nil
     end
 
+    -- ===== MARKER (outline kuning, tembus tembok, terlihat dari jauh) =====
+    local YELLOW = Color3.fromRGB(255, 255, 0)
+    local holder = Instance.new("Folder")
+    holder.Name = "LootMarks"
+    holder.Parent = parentGui
+    local marks = {}        -- instance -> {hl, bb, label, name}
+    local markedNames = {}  -- nama loot yang ditandai (item baru ikut ditandai)
+    local markCount = 0
+
+    local function anchorPart(inst)
+        if inst:IsA("BasePart") then return inst end
+        if inst:IsA("Model") and inst.PrimaryPart then return inst.PrimaryPart end
+        return inst:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    local function unmark(inst)
+        local m = marks[inst]
+        if not m then return end
+        marks[inst] = nil
+        markCount = markCount - 1
+        if m.hl then pcall(function() m.hl:Destroy() end) end
+        if m.bb then pcall(function() m.bb:Destroy() end) end
+    end
+
+    local function mark(inst)
+        if marks[inst] or not inst.Parent then return end
+        local m = {name = inst.Name}
+
+        -- outline + isi kuning, AlwaysOnTop = tembus tembok
+        local okH, hl = pcall(function()
+            local h = Instance.new("Highlight")
+            h.Adornee = inst
+            h.FillColor = YELLOW
+            h.OutlineColor = YELLOW
+            h.FillTransparency = 0.45
+            h.OutlineTransparency = 0
+            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            h.Parent = holder
+            return h
+        end)
+        if okH then m.hl = hl end
+
+        -- label nama + jarak di atas item (tetap tampil walau sangat jauh)
+        local part = anchorPart(inst)
+        if part then
+            local okB, bb = pcall(function()
+                local b = Instance.new("BillboardGui")
+                b.Adornee = part
+                b.AlwaysOnTop = true
+                b.Size = UDim2.new(0, 160, 0, 34)
+                b.StudsOffset = Vector3.new(0, 3, 0)
+                b.MaxDistance = math.huge
+                b.Parent = holder
+                local lb = Instance.new("TextLabel")
+                lb.Size = UDim2.new(1, 0, 1, 0)
+                lb.BackgroundTransparency = 1
+                lb.TextColor3 = YELLOW
+                lb.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+                lb.TextStrokeTransparency = 0
+                lb.Font = Enum.Font.GothamBold
+                lb.TextSize = 16
+                lb.Text = inst.Name
+                lb.Parent = b
+                m.label = lb
+                return b
+            end)
+            if okB then m.bb = bb end
+        end
+
+        marks[inst] = m
+        markCount = markCount + 1
+    end
+
+    local function clearMarks()
+        for inst in pairs(marks) do unmark(inst) end
+        markedNames = {}
+    end
+
+    -- perbarui jarak di label & bersihkan marker yang itemnya sudah hilang
+    task.spawn(function()
+        while alive do
+            local me = myPos()
+            for inst, m in pairs(marks) do
+                if not inst.Parent then
+                    unmark(inst)
+                elseif m.label and m.bb and m.bb.Adornee then
+                    local txt = m.name
+                    if me then
+                        local d = (m.bb.Adornee.Position - me).Magnitude
+                        txt = txt .. string.format("  [%d]", math.floor(d + 0.5))
+                    end
+                    m.label.Text = txt
+                end
+            end
+            task.wait(0.5)
+        end
+    end)
+
     -- ===== TAB LOOT =====
     local source = nil
     local sourceName = "Loot"
@@ -290,6 +389,12 @@ local function main()
         end
 
         local groups, total = collect()
+        for n in pairs(markedNames) do
+            local g = groups[n]
+            if g then
+                for _, it in ipairs(g) do mark(it) end
+            end
+        end
         local q = string.lower(lootSearch.Text or "")
         local me = myPos()
 
@@ -307,8 +412,17 @@ local function main()
             shown = shown + #items
             order = order + 1
             local open = expanded[n]
-            row(lootList, (open and "v " or "> ") .. n .. "   x" .. #items, order, true, function()
-                expanded[n] = not expanded[n]
+            local on = markedNames[n]
+            row(lootList, (open and "v " or "> ") .. (on and "[*] " or "") .. n .. "   x" .. #items, order, true, function()
+                if markedNames[n] then
+                    markedNames[n] = nil
+                    expanded[n] = nil
+                    for _, it in ipairs(items) do unmark(it) end
+                else
+                    markedNames[n] = true
+                    expanded[n] = true
+                    for _, it in ipairs(items) do mark(it) end
+                end
                 lootRender()
             end)
 
@@ -317,7 +431,7 @@ local function main()
                 for _, it in ipairs(items) do
                     local p = posOf(it)
                     local dist = (p and me) and (p - me).Magnitude or math.huge
-                    rows[#rows + 1] = {p = p, dist = dist}
+                    rows[#rows + 1] = {p = p, dist = dist, inst = it}
                 end
                 table.sort(rows, function(a, b) return a.dist < b.dist end)
                 for i, r in ipairs(rows) do
@@ -332,12 +446,16 @@ local function main()
                     else
                         txt = "   " .. i .. ") posisi tidak diketahui"
                     end
-                    row(lootList, txt, order, false)
+                    if marks[r.inst] then txt = "[*]" .. txt end
+                    row(lootList, txt, order, false, function()
+                        if marks[r.inst] then unmark(r.inst) else mark(r.inst) end
+                        lootRender()
+                    end)
                 end
             end
         end
 
-        lootInfo.Text = source.Name .. " | " .. #names .. " jenis | " .. shown .. "/" .. total .. " item"
+        lootInfo.Text = source.Name .. " | " .. #names .. " jenis | " .. shown .. "/" .. total .. " item | outline " .. markCount
         rendering = false
     end
 
@@ -364,6 +482,11 @@ local function main()
     end
 
     lootSearch:GetPropertyChangedSignal("Text"):Connect(lootRender)
+    clearBtn.MouseButton1Click:Connect(function()
+        clearMarks()
+        lootRender()
+        notify("Loot Scanner", "Semua outline dihapus")
+    end)
 
     -- cari folder sumber terus sampai ketemu (folder bisa dimuat belakangan)
     task.spawn(function()
@@ -420,7 +543,7 @@ local function main()
                             if p and me then
                                 line1 = line1 .. string.format("  (%d stud)", math.floor((p - me).Magnitude + 0.5))
                             end
-                            row(cariList, line1 .. "\n" .. full, order, false, function() copy(full) end, 38)
+                            row(cariList, line1 .. "\n" .. full, order, false, function() copy(full); mark(d) end, 38)
                         end
                     end
                     if checked % 400 == 0 then
@@ -500,6 +623,8 @@ local function main()
     closeBtn.MouseButton1Click:Connect(function()
         alive = false
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        clearMarks()
+        pcall(function() holder:Destroy() end)
         gui:Destroy()
     end)
 
