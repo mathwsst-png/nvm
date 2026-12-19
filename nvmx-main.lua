@@ -1,4 +1,12 @@
 -- Loot Scanner (UI bertab)
+-- Riwayat versi:
+--   v2.5.0 (20 Des 2026): label versi; hasil di luar Workspace ditandai "[bukan di dunia]"
+--   v2.4.0: Pantau (notifikasi + tanda otomatis), pencarian abaikan spasi, cari atribut/StringValue
+--   v2.3.0: penanda di tepi layar diperbaiki, fallback posisi pivot, info area
+--   v2.2.0: penanda kuning di layar + garis, outline Highlight
+--   v2.0.0: UI bertab (Loot, Cari, Folder)
+local VERSION = "v2.5.0"
+local BUILD_DATE = "20 Des 2026"
 -- Tab Loot  : daftar loot per nama + jumlah, search, detail posisi & jarak
 -- Tab Cari  : cari nama apa saja di seluruh game (Workspace/ReplicatedStorage/Player)
 -- Tab Folder: pilih folder sumber loot dari daftar folder, atau ketik namanya
@@ -11,7 +19,7 @@ local function notify(title, text)
     end)
     print("[" .. title .. "] " .. text)
 end
-notify("Loot Scanner", "Script JALAN")
+notify("Loot Scanner " .. VERSION, "Script JALAN (build " .. BUILD_DATE .. ")")
 
 local function main()
     -- matikan instance lama kalau skrip dijalankan ulang tanpa menutup
@@ -139,7 +147,7 @@ local function main()
 
     local title = mk("TextLabel", win, {
         Size = UDim2.new(1, -80, 0, 32), Position = UDim2.new(0, 8, 0, 0),
-        BackgroundTransparency = 1, Text = "Loot Scanner", TextColor3 = WHITE,
+        BackgroundTransparency = 1, Text = "Loot Scanner " .. VERSION, TextColor3 = WHITE,
         TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold,
         TextSize = 16, Active = true,
     })
@@ -896,7 +904,7 @@ local function main()
     closeBtn.MouseButton1Click:Connect(shutdown)
     genv.LootScannerKill = shutdown
 
-    notify("Loot Scanner", "Siap dipakai")
+    notify("Loot Scanner " .. VERSION, "Siap dipakai")
 end
 
 local ok, err = xpcall(main, function(e) return tostring(e) end)
