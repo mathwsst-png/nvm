@@ -1,177 +1,301 @@
--- Folder & Item Scanner
--- Fungsi:
---   1) Mencatat semua Folder (struktur pohon) di service utama + jumlah isinya
---   2) Mencari Instance yang namanya mengandung TARGET ("Golden Sleigh Bell")
---   3) (Opsional, butuh executor) mencari di tabel data game lewat getgc
---      dan di Instance yang tidak punya parent (getnilinstances)
---   4) Hasil dicetak ke console dan disimpan ke file log
+-- Loot Scanner UI (Workspace.Loot)
+-- Fitur: daftar loot per nama + jumlah, kolom search, ketuk nama untuk lihat
+-- posisi & jarak tiap item, tombol Refresh, auto-update saat loot muncul/hilang.
 
-local CONFIG = {
-    Target       = "Golden Sleigh Bell", -- nama item yang dicari (tidak peka huruf besar/kecil)
-    ExactMatch   = false,                -- true = nama harus persis sama
-    MaxDepth     = 6,                    -- kedalaman pohon folder yang dicetak
-    ListFolders  = true,                 -- cetak daftar folder
-    ScanGC       = true,                 -- cari di tabel data game (getgc)
-    ScanNil      = true,                 -- cari di getnilinstances
-    LogFile      = "ScanLog.txt",
-}
+local function notify(title, text)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = title, Text = text, Duration = 5
+        })
+    end)
+    print("[" .. title .. "] " .. text)
+end
+notify("Loot Scanner", "Script JALAN")
 
 local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
 
-local roots = {
-    game:GetService("Workspace"),
-    game:GetService("ReplicatedStorage"),
-    game:GetService("ReplicatedFirst"),
-    game:GetService("Lighting"),
-    game:GetService("StarterPack"),
-    game:GetService("StarterGui"),
-    game:GetService("StarterPlayer"),
-    game:GetService("SoundService"),
-    game:GetService("Teams"),
-}
-if lp then
-    table.insert(roots, lp)                      -- Backpack, PlayerGui, PlayerScripts, dll.
-    if lp.Character then table.insert(roots, lp.Character) end
+-- ===== cari folder Loot =====
+local lootFolder = workspace:FindFirstChild("Loot") or workspace:FindFirstChild("Loot", true)
+if not lootFolder then
+    notify("Loot Scanner", "Folder 'Loot' tidak ditemukan di Workspace")
+    return
 end
 
-local lines = {}
-local function log(s)
-    s = tostring(s)
-    lines[#lines + 1] = s
-    print(s)
+-- ===== parent GUI =====
+local parentGui
+pcall(function() if gethui then parentGui = gethui() end end)
+if not parentGui then
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and cg then parentGui = cg end
 end
+if not parentGui then parentGui = lp:WaitForChild("PlayerGui") end
 
-local target = CONFIG.Target:lower()
-local function nameMatch(name)
-    name = tostring(name):lower()
-    if CONFIG.ExactMatch then return name == target end
-    return name:find(target, 1, true) ~= nil
+local old = parentGui:FindFirstChild("LootScannerGui")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "LootScannerGui"
+gui.ResetOnSpawn = false
+gui.Parent = parentGui
+
+-- ===== kerangka UI =====
+local main = Instance.new("Frame", gui)
+main.Size = UDim2.new(0, 320, 0, 380)
+main.Position = UDim2.new(0, 20, 0.2, 0)
+main.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+main.BorderSizePixel = 0
+
+local title = Instance.new("TextLabel", main)
+title.Size = UDim2.new(1, -150, 0, 32)
+title.Position = UDim2.new(0, 8, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Loot Scanner"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+
+local function mkBtn(text, xOff, w)
+    local b = Instance.new("TextButton", main)
+    b.Size = UDim2.new(0, w, 0, 24)
+    b.Position = UDim2.new(1, xOff, 0, 4)
+    b.Text = text
+    b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+    b.TextColor3 = Color3.fromRGB(255, 255, 255)
+    b.Font = Enum.Font.Gotham
+    b.TextSize = 13
+    b.BorderSizePixel = 0
+    return b
 end
+local closeBtn = mkBtn("X", -32, 28)
+local minBtn = mkBtn("-", -64, 28)
+local refreshBtn = mkBtn("Refresh", -134, 66)
 
-local function path(inst)
-    local ok, p = pcall(function() return inst:GetFullName() end)
-    return ok and p or tostring(inst)
-end
+local search = Instance.new("TextBox", main)
+search.Size = UDim2.new(1, -16, 0, 28)
+search.Position = UDim2.new(0, 8, 0, 36)
+search.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+search.TextColor3 = Color3.fromRGB(255, 255, 255)
+search.PlaceholderText = "Cari nama loot..."
+search.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+search.Text = ""
+search.ClearTextOnFocus = false
+search.Font = Enum.Font.Gotham
+search.TextSize = 14
+search.BorderSizePixel = 0
 
----------------------------------------------------------------------
--- 1) Pohon folder
----------------------------------------------------------------------
-local folderCount = 0
-local function walkFolders(inst, depth)
-    if depth > CONFIG.MaxDepth then return end
-    for _, child in ipairs(inst:GetChildren()) do
-        if child:IsA("Folder") then
-            folderCount += 1
-            local n = #child:GetChildren()
-            log(string.rep("  ", depth) .. "[Folder] " .. child.Name .. "  (" .. n .. " isi)")
-            walkFolders(child, depth + 1)
-        elseif #child:GetChildren() > 0 and depth < CONFIG.MaxDepth then
-            -- masuk ke Model/Configuration/dll. supaya folder di dalamnya ikut terdeteksi
-            walkFolders(child, depth + 1)
+local info = Instance.new("TextLabel", main)
+info.Size = UDim2.new(1, -16, 0, 18)
+info.Position = UDim2.new(0, 8, 0, 68)
+info.BackgroundTransparency = 1
+info.TextColor3 = Color3.fromRGB(170, 170, 180)
+info.TextXAlignment = Enum.TextXAlignment.Left
+info.Font = Enum.Font.Gotham
+info.TextSize = 12
+info.Text = ""
+
+local list = Instance.new("ScrollingFrame", main)
+list.Size = UDim2.new(1, -16, 1, -96)
+list.Position = UDim2.new(0, 8, 0, 90)
+list.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+list.BorderSizePixel = 0
+list.ScrollBarThickness = 5
+list.CanvasSize = UDim2.new(0, 0, 0, 0)
+
+local layout = Instance.new("UIListLayout", list)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Padding = UDim.new(0, 2)
+layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    list.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 6)
+end)
+
+-- ===== geser jendela (drag lewat judul) =====
+do
+    local dragging, dragStart, startPos
+    title.Active = true
+    title.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
         end
-    end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+                                      startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
 end
 
-if CONFIG.ListFolders then
-    log("===== DAFTAR FOLDER =====")
-    for _, root in ipairs(roots) do
-        log("> " .. root.Name)
-        pcall(walkFolders, root, 1)
+-- ===== logika scan =====
+local expanded = {}   -- nama -> true kalau detailnya dibuka
+
+local function posOf(inst)
+    if inst:IsA("Model") then
+        local ok, cf = pcall(function() return inst:GetPivot() end)
+        if ok then return cf.Position end
+    elseif inst:IsA("BasePart") then
+        return inst.Position
     end
-    log("Total folder ditemukan: " .. folderCount)
+    return nil
 end
 
----------------------------------------------------------------------
--- 2) Cari Instance bernama target
----------------------------------------------------------------------
-log("")
-log("===== PENCARIAN: " .. CONFIG.Target .. " =====")
-local found = 0
-for _, root in ipairs(roots) do
-    local ok, descendants = pcall(function() return root:GetDescendants() end)
-    if ok then
-        for _, d in ipairs(descendants) do
-            if nameMatch(d.Name) then
-                found += 1
-                log(("[Instance] %s  <%s>"):format(path(d), d.ClassName))
-            end
-            -- cek juga atribut / StringValue yang berisi nama item
-            if d:IsA("StringValue") and nameMatch(d.Value) then
-                found += 1
-                log(("[StringValue] %s = \"%s\""):format(path(d), d.Value))
-            end
-            local okA, attrs = pcall(function() return d:GetAttributes() end)
-            if okA then
-                for k, v in pairs(attrs) do
-                    if type(v) == "string" and nameMatch(v) then
-                        found += 1
-                        log(("[Attribute] %s  %s = \"%s\""):format(path(d), k, v))
-                    end
+local function myPos()
+    local ch = lp.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    return hrp and hrp.Position or nil
+end
+
+-- kumpulkan item loot (Folder di dalam Loot ikut ditelusuri)
+local function collect()
+    local groups, total = {}, 0
+    local function walk(parent)
+        for _, c in ipairs(parent:GetChildren()) do
+            if c:IsA("Folder") then
+                walk(c)
+            else
+                local g = groups[c.Name]
+                if not g then
+                    g = {}
+                    groups[c.Name] = g
                 end
+                g[#g + 1] = c
+                total = total + 1
             end
         end
     end
+    walk(lootFolder)
+    return groups, total
 end
 
----------------------------------------------------------------------
--- 3) Instance tanpa parent (nil)
----------------------------------------------------------------------
-if CONFIG.ScanNil and type(getnilinstances) == "function" then
-    log("")
-    log("===== INSTANCE TANPA PARENT (nil) =====")
-    local ok, list = pcall(getnilinstances)
-    if ok and type(list) == "table" then
-        for _, inst in ipairs(list) do
-            if nameMatch(inst.Name) then
-                found += 1
-                log(("[nil] %s <%s>"):format(inst.Name, inst.ClassName))
-            end
-        end
+local function clearList()
+    for _, c in ipairs(list:GetChildren()) do
+        if c:IsA("GuiObject") then c:Destroy() end
     end
 end
 
----------------------------------------------------------------------
--- 4) Tabel data game (getgc)
----------------------------------------------------------------------
-if CONFIG.ScanGC and type(getgc) == "function" then
-    log("")
-    log("===== TABEL DATA GAME (getgc) =====")
-    local ok, objs = pcall(getgc, true)
-    local hits, limit = 0, 50
-    if ok and type(objs) == "table" then
-        for _, t in ipairs(objs) do
-            if type(t) == "table" and hits < limit then
-                local okIter = pcall(function()
-                    for k, v in pairs(t) do
-                        if type(k) == "string" and nameMatch(k) then
-                            hits += 1
-                            log(("[gc key] %s -> %s"):format(k, typeof(v)))
-                        elseif type(v) == "string" and nameMatch(v) then
-                            hits += 1
-                            log(("[gc value] %s = \"%s\""):format(tostring(k), v))
-                        end
-                        if hits >= limit then break end
+local function mkRow(text, order, isHeader)
+    local r = Instance.new(isHeader and "TextButton" or "TextLabel")
+    r.Size = UDim2.new(1, -6, 0, isHeader and 28 or 20)
+    r.LayoutOrder = order
+    r.BackgroundColor3 = isHeader and Color3.fromRGB(48, 48, 58) or Color3.fromRGB(34, 34, 40)
+    r.BorderSizePixel = 0
+    r.TextColor3 = Color3.fromRGB(255, 255, 255)
+    r.TextXAlignment = Enum.TextXAlignment.Left
+    r.Font = isHeader and Enum.Font.GothamSemibold or Enum.Font.Gotham
+    r.TextSize = isHeader and 14 or 12
+    r.Text = text
+    r.Parent = list
+    return r
+end
+
+local busy = false
+local function render()
+    if busy then return end
+    busy = true
+
+    local groups, total = collect()
+    local q = string.lower(search.Text or "")
+    local me = myPos()
+
+    local names = {}
+    for n in pairs(groups) do
+        if q == "" or string.find(string.lower(n), q, 1, true) then
+            names[#names + 1] = n
+        end
+    end
+    table.sort(names)
+
+    clearList()
+    local order = 0
+    local shownItems = 0
+
+    for _, n in ipairs(names) do
+        local items = groups[n]
+        shownItems = shownItems + #items
+        order = order + 1
+        local open = expanded[n]
+        local header = mkRow((open and "v " or "> ") .. n .. "   x" .. #items, order, true)
+        header.MouseButton1Click:Connect(function()
+            expanded[n] = not expanded[n]
+            render()
+        end)
+
+        if open then
+            local rows = {}
+            for _, it in ipairs(items) do
+                local p = posOf(it)
+                local dist = (p and me) and (p - me).Magnitude or math.huge
+                rows[#rows + 1] = {p = p, dist = dist}
+            end
+            table.sort(rows, function(a, b) return a.dist < b.dist end)
+            for i, r in ipairs(rows) do
+                order = order + 1
+                local txt
+                if r.p then
+                    txt = string.format("   %d) %d, %d, %d", i,
+                        math.floor(r.p.X + 0.5), math.floor(r.p.Y + 0.5), math.floor(r.p.Z + 0.5))
+                    if r.dist ~= math.huge then
+                        txt = txt .. string.format("   (%d stud)", math.floor(r.dist + 0.5))
                     end
-                end)
+                else
+                    txt = "   " .. i .. ") posisi tidak diketahui"
+                end
+                mkRow(txt, order, false)
             end
         end
     end
-    found += hits
-    if hits >= limit then log("(dibatasi " .. limit .. " hasil pertama)") end
+
+    info.Text = #names .. " jenis | " .. shownItems .. " dari " .. total .. " item"
+    busy = false
 end
 
----------------------------------------------------------------------
--- Ringkasan & simpan log
----------------------------------------------------------------------
-log("")
-if found == 0 then
-    log("TIDAK DITEMUKAN: \"" .. CONFIG.Target .. "\"")
-else
-    log("SELESAI: " .. found .. " hasil untuk \"" .. CONFIG.Target .. "\"")
-end
+-- ===== interaksi =====
+refreshBtn.MouseButton1Click:Connect(function()
+    render()
+    notify("Loot Scanner", "Di-refresh")
+end)
+search:GetPropertyChangedSignal("Text"):Connect(render)
 
-if type(writefile) == "function" then
-    pcall(writefile, CONFIG.LogFile, table.concat(lines, "\n"))
-    print("Log disimpan ke file: " .. CONFIG.LogFile)
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    list.Visible = not minimized
+    search.Visible = not minimized
+    info.Visible = not minimized
+    main.Size = minimized and UDim2.new(0, 320, 0, 34) or UDim2.new(0, 320, 0, 380)
+end)
+
+local alive = true
+closeBtn.MouseButton1Click:Connect(function()
+    alive = false
+    gui:Destroy()
+end)
+
+-- auto-update saat ada loot baru / hilang (ditunda agar tidak berat)
+local pending = false
+local function schedule()
+    if pending or not alive then return end
+    pending = true
+    task.delay(1, function()
+        pending = false
+        if alive and gui.Parent then render() end
+    end)
 end
+lootFolder.DescendantAdded:Connect(schedule)
+lootFolder.DescendantRemoving:Connect(schedule)
+
+render()
+notify("Loot Scanner", "Siap: " .. info.Text)
