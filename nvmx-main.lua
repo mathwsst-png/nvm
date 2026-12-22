@@ -1,35 +1,47 @@
--- Helicopter Keys Scanner (Police Station)
+-- Auto JobBoard
 -- Riwayat versi:
---   v0.1.0 (23 Des 2026): cari Helicopter Keys; HIJAU kalau di area Police Station,
---                          kuning kalau di tempat lain; outline + titik + jarak + garis
-local VERSION = "v0.1.0"
+--   v0.4.0 (23 Des 2026): setelah teleport ke town skrip lanjut sendiri (queue_on_teleport) dan
+--                          scan Helicopter Keys: HIJAU kalau di Police Station + jarak
+--   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
+--   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
+--   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
+local VERSION = "v0.4.0"
 local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
-    ItemName = "HelicopterKeys", -- nama item (abaikan spasi/huruf besar)
-    AreaName = "Police",         -- nama model/folder area (mis. PoliceStation)
+    TargetName = "JobBoard",   -- bisa diubah juga lewat kotak di UI
+    TownName = "",             -- opsional: nama kota yang dipilih setelah tab Towns (mis. North Pole)
+    ItemName = "HelicopterKeys", -- item yang discan di town
+    AreaName = "Police",         -- area tempat item dianggap "ada" (model/folder PoliceStation)
     AreaMargin = 12,             -- toleransi (stud) di sekitar kotak area
+    -- URL RAW skrip ini di GitHub, dipakai untuk menjalankan ulang otomatis setelah teleport.
+    -- Boleh dikosongkan kalau Delta Anda sudah punya auto-execute untuk skrip ini.
+    ScriptUrl = "",
 }
 
 local function notify(title, text)
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = title, Text = text, Duration = 6
+            Title = title, Text = text, Duration = 5
         })
     end)
     print("[" .. title .. "] " .. text)
 end
-notify("Heli Key Scanner " .. VERSION, "Script JALAN (build " .. BUILD_DATE .. ")")
+notify("Auto JobBoard " .. VERSION, "Script JALAN (build " .. BUILD_DATE .. ")")
 
 local function main()
+    -- matikan instance lama kalau dijalankan ulang
     local genv = (getgenv and getgenv()) or _G
-    if genv.HeliKeyKill then pcall(genv.HeliKeyKill) end
+    if genv.AutoJobBoardKill then pcall(genv.AutoJobBoardKill) end
 
     local Players = game:GetService("Players")
-    local RunService = game:GetService("RunService")
+    local PFS = game:GetService("PathfindingService")
     local UIS = game:GetService("UserInputService")
+    local RunService = game:GetService("RunService")
     local lp = Players.LocalPlayer
+
     local alive = true
+    local running = false
 
     local function norm(str)
         local r = string.gsub(string.lower(tostring(str)), "[%s_%-%.]", "")
@@ -44,35 +56,16 @@ local function main()
         if ok and cg then parentGui = cg end
     end
     if not parentGui then parentGui = lp:WaitForChild("PlayerGui") end
-    for _, n in ipairs({"HeliKeyGui", "HeliKeyOverlay", "HeliKeyMarks"}) do
-        local o = parentGui:FindFirstChild(n)
-        if o then o:Destroy() end
-    end
+    local old = parentGui:FindFirstChild("AutoJobBoardGui")
+    if old then old:Destroy() end
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "HeliKeyGui"
+    gui.Name = "AutoJobBoardGui"
     gui.ResetOnSpawn = false
     gui.Parent = parentGui
 
-    local overlay = Instance.new("ScreenGui")
-    overlay.Name = "HeliKeyOverlay"
-    overlay.ResetOnSpawn = false
-    overlay.IgnoreGuiInset = true
-    overlay.DisplayOrder = 10
-    overlay.Parent = parentGui
-
-    local holder = Instance.new("Folder")
-    holder.Name = "HeliKeyMarks"
-    holder.Parent = parentGui
-
     -- ===== UI =====
     local WHITE = Color3.fromRGB(255, 255, 255)
-    local GREEN = Color3.fromRGB(0, 255, 80)
-    local YELLOW = Color3.fromRGB(255, 200, 0)
-    local BLACK = Color3.fromRGB(0, 0, 0)
-    local C_BTN = Color3.fromRGB(55, 55, 65)
-    local C_ON = Color3.fromRGB(60, 110, 200)
-
     local function mk(class, parent, props)
         local o = Instance.new(class)
         for k, v in pairs(props) do o[k] = v end
@@ -81,59 +74,81 @@ local function main()
     end
 
     local win = mk("Frame", gui, {
-        Size = UDim2.new(0, 300, 0, 270), Position = UDim2.new(0, 20, 0.25, 0),
+        Size = UDim2.new(0, 300, 0, 380), Position = UDim2.new(0, 20, 0.12, 0),
         BackgroundColor3 = Color3.fromRGB(22, 22, 26), BorderSizePixel = 0,
     })
     local title = mk("TextLabel", win, {
         Size = UDim2.new(1, -70, 0, 30), Position = UDim2.new(0, 8, 0, 0),
-        BackgroundTransparency = 1, Text = "Heli Key Scanner " .. VERSION, TextColor3 = WHITE,
+        BackgroundTransparency = 1, Text = "Auto JobBoard " .. VERSION, TextColor3 = WHITE,
         TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold,
         TextSize = 15, Active = true,
     })
     local function smallBtn(text, xOff)
         return mk("TextButton", win, {
             Size = UDim2.new(0, 28, 0, 24), Position = UDim2.new(1, xOff, 0, 3),
-            Text = text, BackgroundColor3 = C_BTN, TextColor3 = WHITE,
+            Text = text, BackgroundColor3 = Color3.fromRGB(55, 55, 65), TextColor3 = WHITE,
             Font = Enum.Font.Gotham, TextSize = 13, BorderSizePixel = 0,
         })
     end
     local closeBtn = smallBtn("X", -32)
     local minBtn = smallBtn("-", -64)
 
-    local function box(y, ph, text)
-        return mk("TextBox", win, {
-            Size = UDim2.new(1, -16, 0, 28), Position = UDim2.new(0, 8, 0, y),
-            BackgroundColor3 = Color3.fromRGB(40, 40, 48), TextColor3 = WHITE,
-            PlaceholderText = ph, Text = text, ClearTextOnFocus = false,
-            Font = Enum.Font.Gotham, TextSize = 14, BorderSizePixel = 0,
-        })
-    end
-    local itemBox = box(34, "Nama item", CONFIG.ItemName)
-    local areaBox = box(66, "Nama area (mis. Police)", CONFIG.AreaName)
-
-    local function rowBtn(text, i)
-        return mk("TextButton", win, {
-            Size = UDim2.new(1 / 3, -8, 0, 28),
-            Position = UDim2.new((i - 1) / 3, 8, 0, 98),
-            Text = text, BackgroundColor3 = C_BTN, TextColor3 = WHITE,
-            Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
-        })
-    end
-    local rescanBtn = rowBtn("Scan ulang", 1)
-    local tracerBtn = rowBtn("Garis", 2)
-    local otherBtn = rowBtn("Lainnya", 3)
-    tracerBtn.BackgroundColor3 = C_ON
-    otherBtn.BackgroundColor3 = C_ON
-
-    local statusLbl = mk("TextLabel", win, {
-        Size = UDim2.new(1, -16, 1, -136), Position = UDim2.new(0, 8, 0, 130),
+    local targetBox = mk("TextBox", win, {
+        Size = UDim2.new(1, -16, 0, 28), Position = UDim2.new(0, 8, 0, 34),
+        BackgroundColor3 = Color3.fromRGB(40, 40, 48), TextColor3 = WHITE,
+        PlaceholderText = "Nama target (mis. JobBoard)", Text = CONFIG.TargetName,
+        ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 14, BorderSizePixel = 0,
+    })
+    local townBox = mk("TextBox", win, {
+        Size = UDim2.new(1, -16, 0, 28), Position = UDim2.new(0, 8, 0, 66),
+        BackgroundColor3 = Color3.fromRGB(40, 40, 48), TextColor3 = WHITE,
+        PlaceholderText = "Kota (opsional, mis. North Pole)", Text = CONFIG.TownName,
+        ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 14, BorderSizePixel = 0,
+    })
+    local itemBox = mk("TextBox", win, {
+        Size = UDim2.new(0.5, -12, 0, 28), Position = UDim2.new(0, 8, 0, 98),
+        BackgroundColor3 = Color3.fromRGB(40, 40, 48), TextColor3 = WHITE,
+        PlaceholderText = "Item scan", Text = CONFIG.ItemName,
+        ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 13, BorderSizePixel = 0,
+    })
+    local areaBox = mk("TextBox", win, {
+        Size = UDim2.new(0.5, -12, 0, 28), Position = UDim2.new(0.5, 4, 0, 98),
+        BackgroundColor3 = Color3.fromRGB(40, 40, 48), TextColor3 = WHITE,
+        PlaceholderText = "Area (Police)", Text = CONFIG.AreaName,
+        ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 13, BorderSizePixel = 0,
+    })
+    local startBtn = mk("TextButton", win, {
+        Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 0, 132),
+        BackgroundColor3 = Color3.fromRGB(60, 140, 70), TextColor3 = WHITE, Text = "MULAI",
+        Font = Enum.Font.GothamBold, TextSize = 15, BorderSizePixel = 0,
+    })
+    local tracerBtn = mk("TextButton", win, {
+        Size = UDim2.new(0.5, -12, 0, 26), Position = UDim2.new(0, 8, 0, 168),
+        BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Garis",
+        Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
+    })
+    local otherBtn = mk("TextButton", win, {
+        Size = UDim2.new(0.5, -12, 0, 26), Position = UDim2.new(0.5, 4, 0, 168),
+        BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Lainnya (kuning)",
+        Font = Enum.Font.GothamSemibold, TextSize = 12, BorderSizePixel = 0,
+    })
+    local status = mk("TextLabel", win, {
+        Size = UDim2.new(1, -16, 0, 34), Position = UDim2.new(0, 8, 0, 198),
+        TextWrapped = true,
+        BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(170, 170, 180),
+        TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.Gotham,
+        TextSize = 12, Text = "Status: siap",
+    })
+    local logBox = mk("TextLabel", win, {
+        Size = UDim2.new(1, -16, 1, -240), Position = UDim2.new(0, 8, 0, 236),
         BackgroundColor3 = Color3.fromRGB(30, 30, 36), BorderSizePixel = 0,
         TextColor3 = WHITE, TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.Gotham,
-        TextSize = 13, TextWrapped = true, Text = "Memulai...",
+        TextSize = 12, TextWrapped = true, Text = "",
     })
 
-    do -- drag lewat judul
+    -- drag lewat judul
+    do
         local dragging, dragStart, startPos
         title.InputBegan:Connect(function(i)
             if i.UserInputType == Enum.UserInputType.MouseButton1
@@ -157,7 +172,319 @@ local function main()
         end)
     end
 
-    -- ===== util posisi =====
+    local logLines = {}
+    local function log(s)
+        logLines[#logLines + 1] = tostring(s)
+        local from = math.max(1, #logLines - 8)
+        logBox.Text = table.concat(logLines, "\n", from, #logLines)
+        print("[AutoJobBoard] " .. tostring(s))
+    end
+    local function setStatus(s) status.Text = "Status: " .. s end
+
+    -- ===== util karakter =====
+    local function getChar()
+        local ch = lp.Character
+        if not ch then return nil end
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        local hrp = ch:FindFirstChild("HumanoidRootPart")
+        if hum and hrp and hum.Health > 0 then return hum, hrp end
+        return nil
+    end
+
+    local function flatDist(a, b)
+        return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+    end
+
+    -- ===== cari prompt target =====
+    local function promptPos(prompt)
+        local p = prompt.Parent
+        if p then
+            if p:IsA("Attachment") then return p.WorldPosition end
+            if p:IsA("BasePart") then return p.Position end
+            if p:IsA("Model") then return p:GetPivot().Position end
+        end
+        local m = prompt:FindFirstAncestorOfClass("Model")
+        if m then return m:GetPivot().Position end
+        local bp = prompt:FindFirstAncestorWhichIsA("BasePart")
+        return bp and bp.Position or nil
+    end
+
+    local function findPrompt()
+        local q = norm(targetBox.Text or "")
+        if q == "" then return nil end
+        local _, hrp = getChar()
+        local best, bestD = nil, math.huge
+        local n = 0
+        for _, d in ipairs(workspace:GetDescendants()) do
+            n = n + 1
+            if n % 1000 == 0 then task.wait() end
+            if d:IsA("ProximityPrompt") then
+                local hit = false
+                local node = d
+                for _ = 1, 4 do
+                    if node and node ~= workspace and node ~= game then
+                        if string.find(norm(node.Name), q, 1, true) then hit = true break end
+                        node = node.Parent
+                    end
+                end
+                if not hit then
+                    if string.find(norm(d.ObjectText), q, 1, true)
+                        or string.find(norm(d.ActionText), q, 1, true) then
+                        hit = true
+                    end
+                end
+                if hit then
+                    local pp = promptPos(d)
+                    local dist = (pp and hrp) and (pp - hrp.Position).Magnitude or 1e8
+                    if dist < bestD then best, bestD = d, dist end
+                end
+            end
+        end
+        return best
+    end
+
+    -- ===== jalan =====
+    -- return: true = sampai, false = macet/timeout, nil = dihentikan
+    local function moveTo(pos, timeout)
+        local hum, hrp = getChar()
+        if not hum then return false end
+        hum:MoveTo(pos)
+        local t0 = os.clock()
+        local lastPos, lastT = hrp.Position, os.clock()
+        while os.clock() - t0 < timeout do
+            if not running or not alive then return nil end
+            hum, hrp = getChar()
+            if not hum then return false end
+            if flatDist(hrp.Position, pos) < 3.5 then return true end
+            if os.clock() - lastT > 1 then
+                if (hrp.Position - lastPos).Magnitude < 1.2 then
+                    hum.Jump = true
+                    hum:MoveTo(pos)
+                end
+                lastPos, lastT = hrp.Position, os.clock()
+            end
+            task.wait(0.1)
+        end
+        return false
+    end
+
+    local function reached(target, stopDist)
+        local _, hrp = getChar()
+        return hrp and (hrp.Position - target).Magnitude <= stopDist
+    end
+
+    local function walkTo(target, stopDist)
+        for attempt = 1, 5 do
+            if not running or not alive then return false end
+            local hum, hrp = getChar()
+            if not hum then
+                setStatus("menunggu karakter...")
+                task.wait(1)
+            else
+                if reached(target, stopDist) then return true end
+                local path = PFS:CreatePath({
+                    AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = true,
+                })
+                local okC = pcall(function() path:ComputeAsync(hrp.Position, target) end)
+                if not (okC and path.Status == Enum.PathStatus.Success) then
+                    local dir = Vector3.new(hrp.Position.X - target.X, 0, hrp.Position.Z - target.Z)
+                    if dir.Magnitude > 1 then
+                        okC = pcall(function()
+                            path:ComputeAsync(hrp.Position, target + dir.Unit * 4)
+                        end)
+                    end
+                end
+
+                if okC and path.Status == Enum.PathStatus.Success then
+                    local wps = path:GetWaypoints()
+                    log("Jalur ok (" .. #wps .. " titik), percobaan " .. attempt)
+                    setStatus("berjalan...")
+                    for i, wp in ipairs(wps) do
+                        if i > 1 then
+                            local h = getChar()
+                            if h and wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
+                            local r = moveTo(wp.Position, 4)
+                            if r == nil then return false end
+                            if r == false then break end -- macet, hitung ulang jalur
+                            if reached(target, stopDist) then return true end
+                        end
+                    end
+                else
+                    log("Jalur gagal, jalan lurus ke target")
+                    setStatus("jalan lurus...")
+                    local r = moveTo(target, 15)
+                    if r == nil then return false end
+                end
+                if reached(target, stopDist) then return true end
+            end
+        end
+        return false
+    end
+
+    -- ===== tekan prompt =====
+    local function pressPrompt(prompt)
+        for attempt = 1, 3 do
+            if not running or not alive then return false end
+            local fired = false
+            local conn = prompt.Triggered:Connect(function() fired = true end)
+            if type(fireproximityprompt) == "function" then
+                pcall(fireproximityprompt, prompt)
+            else
+                pcall(function() prompt:InputHoldBegin() end)
+                task.wait((prompt.HoldDuration or 0) + 0.15)
+                pcall(function() prompt:InputHoldEnd() end)
+            end
+            local t0 = os.clock()
+            while not fired and os.clock() - t0 < 2 do task.wait(0.1) end
+            conn:Disconnect()
+            if fired then return true end
+            log("Prompt belum terpicu (" .. attempt .. "/3)")
+            task.wait(0.5)
+        end
+        return false
+    end
+
+    -- ===== util klik elemen GUI =====
+    local GuiService = game:GetService("GuiService")
+
+    local function guiVisible(obj)
+        local cur = obj
+        while cur and cur ~= game do
+            if cur:IsA("GuiObject") and not cur.Visible then return false end
+            if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+            cur = cur.Parent
+        end
+        return obj.AbsoluteSize.X > 0 and obj.AbsoluteSize.Y > 0
+    end
+
+    local function guiText(o)
+        if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
+            return (string.gsub(o.Text, "<[^>]+>", ""))
+        end
+        return nil
+    end
+
+    local function clickableOf(o)
+        local cur = o
+        for _ = 1, 5 do
+            if not cur or cur:IsA("LayerCollector") then break end
+            if cur:IsA("GuiButton") then return cur end
+            cur = cur.Parent
+        end
+        return o
+    end
+
+    -- cari elemen GUI di PlayerGui: teks persis, nama persis, teks mengandung, nama mengandung
+    local function findGui(q)
+        local pg = lp:FindFirstChildOfClass("PlayerGui")
+        if not pg then return nil end
+        local desc = pg:GetDescendants()
+        local passes = {
+            function(d) local t = guiText(d) return t and norm(t) == q end,
+            function(d) return d:IsA("GuiObject") and norm(d.Name) == q end,
+            function(d) local t = guiText(d) return t and string.find(norm(t), q, 1, true) ~= nil end,
+            function(d) return d:IsA("GuiObject") and string.find(norm(d.Name), q, 1, true) ~= nil end,
+        }
+        for _, test in ipairs(passes) do
+            local first, firstBtn
+            for _, d in ipairs(desc) do
+                if d:IsA("GuiObject") and test(d) and guiVisible(d) then
+                    first = first or d
+                    if not firstBtn and clickableOf(d):IsA("GuiButton") then firstBtn = d end
+                end
+            end
+            if firstBtn or first then return firstBtn or first end
+        end
+        return nil
+    end
+
+    local function dumpGui()
+        local pg = lp:FindFirstChildOfClass("PlayerGui")
+        local out = {}
+        if pg then
+            for _, d in ipairs(pg:GetDescendants()) do
+                local t = guiText(d)
+                if t and t ~= "" and #out < 14 and guiVisible(d) then
+                    out[#out + 1] = string.sub(t, 1, 18)
+                end
+            end
+        end
+        log("Teks terlihat: " .. table.concat(out, " | "))
+    end
+
+    local function vimClick(obj)
+        local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+        if not ok or not vim then return false end
+        local inset = GuiService:GetGuiInset()
+        local sg = obj:FindFirstAncestorOfClass("ScreenGui")
+        local oy = (sg and not sg.IgnoreGuiInset) and inset.Y or 0
+        local c = obj.AbsolutePosition + obj.AbsoluteSize / 2
+        local x, y = c.X, c.Y + oy
+        pcall(function()
+            vim:SendMouseMoveEvent(x, y, game)
+            vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.wait(0.05)
+            vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end)
+        return true
+    end
+
+    -- klik: handler langsung (getconnections/firesignal) dulu, mouse virtual sebagai cadangan
+    local function clickGui(obj)
+        if obj:IsA("GuiButton") then
+            if type(getconnections) == "function" then
+                for _, sig in ipairs({"MouseButton1Click", "Activated", "MouseButton1Down"}) do
+                    local ok, conns = pcall(getconnections, obj[sig])
+                    if ok and type(conns) == "table" and #conns > 0 then
+                        for _, c in ipairs(conns) do
+                            pcall(function() c:Fire() end)
+                        end
+                        return "handler " .. sig
+                    end
+                end
+            end
+            if type(firesignal) == "function" then
+                pcall(firesignal, obj.MouseButton1Click)
+                pcall(firesignal, obj.Activated)
+                return "firesignal"
+            end
+        end
+        if vimClick(obj) then return "mouse virtual" end
+        return "gagal"
+    end
+
+    -- ===== MODUL SCAN (Helicopter Keys di Police Station) =====
+    local GREEN = Color3.fromRGB(0, 255, 80)
+    local YELLOW = Color3.fromRGB(255, 200, 0)
+    local BLACK = Color3.fromRGB(0, 0, 0)
+
+    for _, n in ipairs({"AutoJobBoardOverlay", "AutoJobBoardMarks"}) do
+        local o = parentGui:FindFirstChild(n)
+        if o then o:Destroy() end
+    end
+    local overlay = Instance.new("ScreenGui")
+    overlay.Name = "AutoJobBoardOverlay"
+    overlay.ResetOnSpawn = false
+    overlay.IgnoreGuiInset = true
+    overlay.DisplayOrder = 10
+    overlay.Parent = parentGui
+    local holder = Instance.new("Folder")
+    holder.Name = "AutoJobBoardMarks"
+    holder.Parent = parentGui
+
+    local marks = {}
+    local known = {}
+    local tracerOn = true
+    local showOther = true
+    local scanning = false
+    local MAX_HL = 30
+    local renderConn, addConn, remConn
+    local areaInst, areaMin, areaMax
+    local lastAreaSearch = -100
+    local rescanFlag = false
+    local notifiedInside = false
+    local areaLogged = nil
+
     local function posOf(inst)
         if inst:IsA("Model") then
             local ok, cf = pcall(function() return inst:GetPivot() end)
@@ -172,12 +499,10 @@ local function main()
     end
 
     local function myPos()
-        local ch = lp.Character
-        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local _, hrp = getChar()
         return hrp and hrp.Position or nil
     end
 
-    -- kotak (AABB) dari semua part di dalam sebuah model/folder
     local function bounds(inst)
         local mn, mx
         local count = 0
@@ -217,12 +542,6 @@ local function main()
             and p.Z >= mn.Z - m and p.Z <= mx.Z + m
     end
 
-    -- ===== marker =====
-    local MAX_HL = 30
-    local marks = {}      -- instance -> data
-    local tracerOn = true
-    local showOther = true
-
     local function markPos(m)
         local pt = m.part
         if pt and pt.Parent then return pt.Position end
@@ -255,7 +574,7 @@ local function main()
 
     local function mark(inst, color)
         if marks[inst] or not inst.Parent then return end
-        local m = {inst = inst, name = inst.Name, dist = 1e9, inside = false, color = color}
+        local m = {inst = inst, name = inst.Name, dist = 1e9, inside = false}
         local okH, hl = pcall(function()
             local h = Instance.new("Highlight")
             h.Adornee = inst
@@ -364,11 +683,6 @@ local function main()
             end
         end
     end
-    local renderConn = RunService.RenderStepped:Connect(function() pcall(drawStep) end)
-
-    -- ===== cari area (Police Station) =====
-    local areaInst, areaMin, areaMax
-    local lastAreaSearch = -100
 
     local function findArea()
         local q = norm(areaBox.Text or "")
@@ -404,12 +718,9 @@ local function main()
                 end
             end
         end
-        if best then
-            areaInst, areaMin, areaMax = best, bMin, bMax
-        end
+        if best then areaInst, areaMin, areaMax = best, bMin, bMax end
     end
 
-    -- ===== cari item =====
     local function patterns()
         local q = norm(itemBox.Text or "")
         if q == "" then return {} end
@@ -419,8 +730,6 @@ local function main()
         end
         return list
     end
-
-    local known = {}  -- instance item yang cocok
 
     local function isItem(inst, pats)
         if not (inst:IsA("Model") or inst:IsA("BasePart") or inst:IsA("Tool")) then return false end
@@ -458,30 +767,16 @@ local function main()
         end
     end
 
-    local addConn = workspace.DescendantAdded:Connect(function(d)
-        pcall(track, d, patterns())
-    end)
-    local remConn = workspace.DescendantRemoving:Connect(function(d)
-        if known[d] then
-            known[d] = nil
-            unmark(d)
-        end
-    end)
-
-    -- ===== loop status & klasifikasi =====
-    local notifiedInside = false
-    local rescanFlag = true
-
-    local function updateOnce()
+    local function scanTick()
         local me = myPos()
-
         if rescanFlag then
             rescanFlag = false
             for inst in pairs(known) do known[inst] = nil end
             clearMarks()
             areaInst, areaMin, areaMax = nil, nil, nil
             notifiedInside = false
-            statusLbl.Text = "Scan ulang..."
+            areaLogged = nil
+            setStatus("scan ulang...")
             findArea()
             fullScan()
         elseif (not areaInst or not areaInst.Parent) and os.clock() - lastAreaSearch > 6 then
@@ -489,9 +784,12 @@ local function main()
             findArea()
         end
 
-        -- area bisa bergeser/streaming: perbarui kotak sesekali
-        local insideN, otherN = 0, 0
-        local nearest
+        if areaInst and areaLogged ~= areaInst then
+            areaLogged = areaInst
+            log("Area: " .. areaInst:GetFullName())
+        end
+
+        local insideN, otherN, nearest = 0, 0, nil
         local arr = {}
         for inst, m in pairs(marks) do
             if not inst.Parent then
@@ -530,78 +828,360 @@ local function main()
 
         if insideN > 0 and not notifiedInside then
             notifiedInside = true
-            notify("Heli Key Scanner", "Helicopter Keys ADA di Police Station! (" .. math.floor(nearest or 0) .. " stud)")
+            local msg = "Helicopter Keys ADA di Police Station! (" .. math.floor(nearest or 0) .. " stud)"
+            log(msg)
+            notify("Auto JobBoard", msg)
         elseif insideN == 0 then
             notifiedInside = false
         end
 
-        local lines = {}
-        if areaInst then
-            lines[#lines + 1] = "Area: " .. areaInst:GetFullName()
-        else
-            lines[#lines + 1] = "Area '" .. tostring(areaBox.Text) .. "': belum ketemu (mencari ulang...)"
-        end
+        local areaTxt = areaInst and "" or "Area belum ketemu. "
         if insideN > 0 then
-            lines[#lines + 1] = "HIJAU: ada " .. insideN .. " di area, terdekat " .. math.floor(nearest or 0) .. " stud"
+            setStatus(areaTxt .. "HIJAU " .. insideN .. " di Police, terdekat " .. math.floor(nearest or 0) .. " stud | lain: " .. otherN)
         else
-            lines[#lines + 1] = "Tidak ada di Police Station saat ini"
+            setStatus(areaTxt .. "Tidak ada di Police Station | lain: " .. otherN)
         end
-        lines[#lines + 1] = "Di tempat lain (kuning): " .. otherN
-        lines[#lines + 1] = "Dipantau terus: item baru ikut terdeteksi"
-        statusLbl.Text = table.concat(lines, "\n")
     end
 
-    task.spawn(function()
-        while alive do
-            local ok, err = pcall(updateOnce)
-            if not ok then statusLbl.Text = "ERROR: " .. tostring(err) end
-            task.wait(1)
-        end
-    end)
-
-    -- ===== tombol =====
-    rescanBtn.MouseButton1Click:Connect(function()
+    local function startScan()
+        if scanning then return end
+        scanning = true
         rescanFlag = true
-        notify("Heli Key Scanner", "Scan ulang")
-    end)
+        renderConn = RunService.RenderStepped:Connect(function() pcall(drawStep) end)
+        addConn = workspace.DescendantAdded:Connect(function(d)
+            pcall(track, d, patterns())
+        end)
+        remConn = workspace.DescendantRemoving:Connect(function(d)
+            if known[d] then
+                known[d] = nil
+                unmark(d)
+            end
+        end)
+        task.spawn(function()
+            while scanning and alive do
+                local ok, err = pcall(scanTick)
+                if not ok then log("ERR scan: " .. tostring(err)) end
+                task.wait(1)
+            end
+        end)
+    end
+
+    local function stopScan()
+        scanning = false
+        pcall(function() renderConn:Disconnect() end)
+        pcall(function() addConn:Disconnect() end)
+        pcall(function() remConn:Disconnect() end)
+        for inst in pairs(known) do known[inst] = nil end
+        clearMarks()
+    end
+
     tracerBtn.MouseButton1Click:Connect(function()
         tracerOn = not tracerOn
-        tracerBtn.BackgroundColor3 = tracerOn and C_ON or C_BTN
+        tracerBtn.BackgroundColor3 = tracerOn and Color3.fromRGB(60, 110, 200) or Color3.fromRGB(55, 55, 65)
     end)
     otherBtn.MouseButton1Click:Connect(function()
         showOther = not showOther
-        otherBtn.BackgroundColor3 = showOther and C_ON or C_BTN
+        otherBtn.BackgroundColor3 = showOther and Color3.fromRGB(60, 110, 200) or Color3.fromRGB(55, 55, 65)
     end)
     itemBox.FocusLost:Connect(function() rescanFlag = true end)
     areaBox.FocusLost:Connect(function() rescanFlag = true end)
 
+    -- ===== pasang auto-jalan ulang setelah teleport =====
+    local function armTeleport()
+        local q = queue_on_teleport
+            or (syn and syn.queue_on_teleport)
+            or (fluxus and fluxus.queue_on_teleport)
+        local url = genv.AutoJobBoardUrl or CONFIG.ScriptUrl
+        if type(q) ~= "function" then
+            log("queue_on_teleport tidak tersedia (pakai auto-execute Delta)")
+            return false
+        end
+        if not url or url == "" then
+            log("ScriptUrl kosong: isi CONFIG.ScriptUrl agar lanjut otomatis di town")
+            return false
+        end
+        local code = 'local g = (getgenv and getgenv()) or _G; '
+            .. 'g.AutoJobBoardPhase = "town"; '
+            .. 'g.AutoJobBoardUrl = "' .. url .. '"; '
+            .. 'if not game:IsLoaded() then game.Loaded:Wait() end; '
+            .. 'task.wait(2); '
+            .. 'loadstring(game:HttpGet("' .. url .. '?t=" .. os.time()))()'
+        local ok, err = pcall(q, code)
+        if ok then
+            log("Auto-lanjut setelah teleport: terpasang")
+        else
+            log("Gagal memasang auto-lanjut: " .. tostring(err))
+        end
+        return ok
+    end
+
+    -- ===== DAFTAR LANGKAH =====
+    -- Tiap langkah: {name = "...", run = function() ... return true/false end}
+    -- Tambahkan langkah berikutnya di bawah langkah 1.
+    local steps = {
+        {
+            name = "Jalan ke JobBoard & tekan prompt",
+            run = function()
+                log("Mencari '" .. tostring(targetBox.Text) .. "'...")
+                setStatus("mencari target...")
+                local prompt
+                for _ = 1, 6 do
+                    prompt = findPrompt()
+                    if prompt or not running or not alive then break end
+                    task.wait(1.5)
+                end
+                if not prompt then
+                    log("Prompt target tidak ditemukan. Cek nama di kotak atas.")
+                    return false
+                end
+                local pos = promptPos(prompt)
+                if not pos then
+                    log("Posisi prompt tidak diketahui")
+                    return false
+                end
+                local _, hrp = getChar()
+                local dist = hrp and (pos - hrp.Position).Magnitude or 0
+                log(string.format("Target: %s (%d stud)", prompt.Parent and prompt.Parent.Name or "?", math.floor(dist + 0.5)))
+                if dist > 2000 then
+                    log("Peringatan: sangat jauh, mungkin di area lain")
+                end
+                if not prompt.Enabled then log("Catatan: prompt sedang nonaktif (Enabled=false)") end
+
+                local stop = math.clamp((prompt.MaxActivationDistance or 10) - 2, 3, 8)
+                if not walkTo(pos, stop) then
+                    log("Gagal sampai ke target")
+                    return false
+                end
+                log("Sampai. Menekan prompt...")
+                setStatus("menekan prompt...")
+                if pressPrompt(prompt) then
+                    log("Prompt berhasil dipicu")
+                    return true
+                end
+                log("Prompt tidak terpicu")
+                return false
+            end,
+        },
+        {
+            name = "Pilih tab Towns",
+            run = function()
+                setStatus("menunggu UI Job Board...")
+                local el
+                for _ = 1, 20 do
+                    el = findGui("towns")
+                    if el or not running or not alive then break end
+                    task.wait(0.3)
+                end
+                if not el then
+                    log("Tombol 'Towns' tidak ditemukan")
+                    dumpGui()
+                    return false
+                end
+                local btn = clickableOf(el)
+                log("Klik Towns (" .. btn.ClassName .. ") via " .. clickGui(btn))
+                task.wait(0.7)
+
+                local town = norm(townBox.Text or "")
+                if town ~= "" then
+                    local card
+                    for _ = 1, 10 do
+                        card = findGui(town)
+                        if card or not running or not alive then break end
+                        task.wait(0.3)
+                    end
+                    if not card then
+                        log("Kota '" .. townBox.Text .. "' tidak ditemukan")
+                        dumpGui()
+                        return false
+                    end
+                    local cb = clickableOf(card)
+                    log("Klik kota '" .. townBox.Text .. "' via " .. clickGui(cb))
+                    task.wait(0.7)
+                end
+                return true
+            end,
+        },
+        {
+            name = "Klik Start the night",
+            run = function()
+                setStatus("mencari tombol Start...")
+                local el
+                for _ = 1, 20 do
+                    el = findGui("startthenight")
+                    if el or not running or not alive then break end
+                    task.wait(0.3)
+                end
+                if not el then
+                    log("Tombol 'Start the night' tidak ditemukan")
+                    dumpGui()
+                    return false
+                end
+                local btn = clickableOf(el)
+                armTeleport()
+                for attempt = 1, 3 do
+                    if not running or not alive then return false end
+                    local how
+                    if attempt == 1 then
+                        how = clickGui(btn)
+                    else
+                        how = vimClick(btn) and "mouse virtual" or "gagal"
+                    end
+                    log("Klik Start the night via " .. how .. " (" .. attempt .. "/3)")
+                    -- tunggu: kalau tombolnya hilang/UI tertutup berarti berhasil
+                    local t0 = os.clock()
+                    while os.clock() - t0 < 2.5 do
+                        if not btn.Parent or not guiVisible(btn) then
+                            log("UI tertutup, malam dimulai")
+                            return true
+                        end
+                        task.wait(0.2)
+                    end
+                end
+                log("Tombol masih terlihat, mungkin belum berhasil")
+                return false
+            end,
+        },
+    }
+
+    -- langkah yang berjalan otomatis setelah teleport ke town
+    local townSteps = {
+        {
+            name = "Scan Helicopter Keys (Police Station)",
+            run = function()
+                setStatus("menunggu karakter...")
+                for _ = 1, 30 do
+                    if getChar() or not running or not alive then break end
+                    task.wait(0.5)
+                end
+                startScan()
+                log("Scan aktif: HIJAU = di Police Station. Tekan BERHENTI untuk menutup.")
+                while running and alive do task.wait(0.5) end
+                stopScan()
+                return true
+            end,
+        },
+        -- {
+        --     name = "Langkah berikutnya di town ...",
+        --     run = function() ... return true end,
+        -- },
+    }
+
+    local phase = "lobby"
+
+    local function runAll()
+        running = true
+        startBtn.Text = "BERHENTI"
+        startBtn.BackgroundColor3 = Color3.fromRGB(170, 60, 60)
+        notify("Auto JobBoard " .. VERSION, "Mulai")
+        local list = (phase == "town") and townSteps or steps
+        for i, step in ipairs(list) do
+            if not running or not alive then break end
+            log("[" .. i .. "/" .. #list .. "] " .. step.name)
+            local ok, res = pcall(step.run)
+            if not ok then
+                log("ERROR: " .. tostring(res))
+                notify("Auto JobBoard ERROR", string.sub(tostring(res), 1, 150))
+                break
+            end
+            if not res then
+                log("Langkah gagal, berhenti")
+                break
+            end
+            if i == #list then
+                log("Semua langkah selesai")
+                notify("Auto JobBoard " .. VERSION, "Selesai")
+            end
+        end
+        running = false
+        if alive then
+            setStatus("siap")
+            startBtn.Text = "MULAI"
+            startBtn.BackgroundColor3 = Color3.fromRGB(60, 140, 70)
+        end
+    end
+
+    local function looksLikeTown()
+        local q = norm(areaBox.Text or "")
+        if q == "" then return false end
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if (d:IsA("Model") or d:IsA("Folder")) and string.find(norm(d.Name), q, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function detectPhase()
+        if findPrompt() then return "lobby" end
+        if genv.AutoJobBoardPhase == "town" or looksLikeTown() then return "town" end
+        return "lobby"
+    end
+
+    local function applyPhase(ph)
+        phase = ph
+        title.Text = "Auto JobBoard " .. VERSION .. " [" .. ph .. "]"
+    end
+
+    startBtn.MouseButton1Click:Connect(function()
+        if running then
+            running = false
+            setStatus("menghentikan...")
+        else
+            task.spawn(function()
+                applyPhase(detectPhase())
+                runAll()
+            end)
+        end
+    end)
+
+    -- otomatis: kalau sudah di town (hasil teleport), langsung scan tanpa menekan MULAI
+    task.spawn(function()
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        task.wait(2.5)
+        if not alive or running then return end
+        local ph = detectPhase()
+        applyPhase(ph)
+        if ph == "town" then
+            log("Fase town terdeteksi, lanjut otomatis")
+            notify("Auto JobBoard " .. VERSION, "Di town: scan Helicopter Keys otomatis")
+            task.wait(1)
+            if alive and not running then task.spawn(runAll) end
+        else
+            log("Fase lobby. Tekan MULAI.")
+        end
+    end)
+
     local minimized = false
     minBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
-        for _, o in ipairs({itemBox, areaBox, rescanBtn, tracerBtn, otherBtn, statusLbl}) do
-            o.Visible = not minimized
-        end
-        win.Size = minimized and UDim2.new(0, 300, 0, 32) or UDim2.new(0, 300, 0, 270)
+        targetBox.Visible = not minimized
+        townBox.Visible = not minimized
+        itemBox.Visible = not minimized
+        areaBox.Visible = not minimized
+        tracerBtn.Visible = not minimized
+        otherBtn.Visible = not minimized
+        startBtn.Visible = not minimized
+        status.Visible = not minimized
+        logBox.Visible = not minimized
+        win.Size = minimized and UDim2.new(0, 300, 0, 32) or UDim2.new(0, 300, 0, 380)
     end)
 
     local function shutdown()
         alive = false
-        pcall(function() renderConn:Disconnect() end)
-        pcall(function() addConn:Disconnect() end)
-        pcall(function() remConn:Disconnect() end)
-        clearMarks()
+        running = false
+        stopScan()
         pcall(function() holder:Destroy() end)
         pcall(function() overlay:Destroy() end)
         pcall(function() gui:Destroy() end)
     end
     closeBtn.MouseButton1Click:Connect(shutdown)
-    genv.HeliKeyKill = shutdown
+    genv.AutoJobBoardKill = shutdown
 
-    notify("Heli Key Scanner " .. VERSION, "Siap, memindai...")
+    notify("Auto JobBoard " .. VERSION, "Siap. Tekan MULAI.")
 end
 
 local ok, err = xpcall(main, function(e) return tostring(e) end)
 if not ok then
-    notify("Heli Key Scanner ERROR", string.sub(tostring(err), 1, 180))
+    notify("Auto JobBoard ERROR", string.sub(tostring(err), 1, 180))
     pcall(function() setclipboard(tostring(err)) end)
 end
