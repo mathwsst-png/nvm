@@ -1,5 +1,7 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.5.0 (23 Des 2026): siklus otomatis: scan town -> kalau Helicopter Keys tidak ada di
+--                          Police Station, respawn ke lobby dan ulangi; berhenti kalau ketemu
 --   v0.4.2 (23 Des 2026): tombol "Isi Police" = daftar nama objek di dalam area Police Station
 --   v0.4.1 (23 Des 2026): perbaikan macet saat klik Start (klik tidak lagi memblokir), langsung
 --                          lanjut scan setelah pindah ke town di server yang sama
@@ -8,7 +10,7 @@
 --   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.4.2"
+local VERSION = "v0.5.0"
 local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
@@ -17,6 +19,9 @@ local CONFIG = {
     ItemName = "HelicopterKeys", -- item yang discan di town
     AreaName = "Police",         -- area tempat item dianggap "ada" (model/folder PoliceStation)
     AreaMargin = 12,             -- toleransi (stud) di sekitar kotak area
+    ScanWait = 6,                -- detik menunggu setelah scan awal selesai sebelum memutuskan "tidak ada"
+    AutoRetry = true,            -- kalau tidak ada: respawn ke lobby lalu ulangi
+    MaxAttempts = 100,           -- batas jumlah percobaan
     -- URL RAW skrip ini di GitHub, dipakai untuk menjalankan ulang otomatis setelah teleport.
     -- Boleh dikosongkan kalau Delta Anda sudah punya auto-execute untuk skrip ini.
     ScriptUrl = "",
@@ -126,19 +131,25 @@ local function main()
         Font = Enum.Font.GothamBold, TextSize = 15, BorderSizePixel = 0,
     })
     local tracerBtn = mk("TextButton", win, {
-        Size = UDim2.new(1 / 3, -10, 0, 26), Position = UDim2.new(0, 8, 0, 168),
+        Size = UDim2.new(0.25, -10, 0, 26), Position = UDim2.new(0, 8, 0, 168),
         BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Garis",
         Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
     })
     local otherBtn = mk("TextButton", win, {
-        Size = UDim2.new(1 / 3, -8, 0, 26), Position = UDim2.new(1 / 3, 4, 0, 168),
-        BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Lainnya",
-        Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
+        Size = UDim2.new(0.25, -8, 0, 26), Position = UDim2.new(0.25, 4, 0, 168),
+        BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Lain",
+        Font = Enum.Font.GothamSemibold, TextSize = 12, BorderSizePixel = 0,
     })
     local dumpBtn = mk("TextButton", win, {
-        Size = UDim2.new(1 / 3, -12, 0, 26), Position = UDim2.new(2 / 3, 4, 0, 168),
-        BackgroundColor3 = Color3.fromRGB(55, 55, 65), TextColor3 = WHITE, Text = "Isi Police",
-        Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
+        Size = UDim2.new(0.25, -8, 0, 26), Position = UDim2.new(0.5, 4, 0, 168),
+        BackgroundColor3 = Color3.fromRGB(55, 55, 65), TextColor3 = WHITE, Text = "Isi",
+        Font = Enum.Font.GothamSemibold, TextSize = 12, BorderSizePixel = 0,
+    })
+    local retryBtn = mk("TextButton", win, {
+        Size = UDim2.new(0.25, -12, 0, 26), Position = UDim2.new(0.75, 4, 0, 168),
+        BackgroundColor3 = CONFIG.AutoRetry and Color3.fromRGB(60, 110, 200) or Color3.fromRGB(55, 55, 65),
+        TextColor3 = WHITE, Text = CONFIG.AutoRetry and "Ulang:ON" or "Ulang:OFF",
+        Font = Enum.Font.GothamSemibold, TextSize = 12, BorderSizePixel = 0,
     })
     local status = mk("TextLabel", win, {
         Size = UDim2.new(1, -16, 0, 34), Position = UDim2.new(0, 8, 0, 198),
@@ -493,6 +504,8 @@ local function main()
     local notifiedInside = false
     local areaLogged = nil
     local boardPos = nil   -- posisi JobBoard (diisi langkah 1)
+    local insideCount, scanReady, readyAt, scanOutcome = 0, false, 0, nil
+    local retryOn = CONFIG.AutoRetry
 
     -- sudah jauh dari lobby (JobBoard) berarti sudah pindah ke town
     local function leftLobby()
@@ -795,6 +808,8 @@ local function main()
             setStatus("scan ulang...")
             findArea()
             fullScan()
+            scanReady = true
+            readyAt = os.clock()
         elseif (not areaInst or not areaInst.Parent) and os.clock() - lastAreaSearch > 6 then
             areaInst, areaMin, areaMax = nil, nil, nil
             findArea()
@@ -842,6 +857,7 @@ local function main()
             end
         end
 
+        insideCount = insideN
         if insideN > 0 and not notifiedInside then
             notifiedInside = true
             local msg = "Helicopter Keys ADA di Police Station! (" .. math.floor(nearest or 0) .. " stud)"
@@ -920,6 +936,8 @@ local function main()
         if scanning then return end
         scanning = true
         rescanFlag = true
+        scanReady = false
+        insideCount = 0
         renderConn = RunService.RenderStepped:Connect(function() pcall(drawStep) end)
         addConn = workspace.DescendantAdded:Connect(function(d)
             pcall(track, d, patterns())
@@ -941,6 +959,8 @@ local function main()
 
     local function stopScan()
         scanning = false
+        scanReady = false
+        insideCount = 0
         pcall(function() renderConn:Disconnect() end)
         pcall(function() addConn:Disconnect() end)
         pcall(function() remConn:Disconnect() end)
@@ -957,8 +977,39 @@ local function main()
         otherBtn.BackgroundColor3 = showOther and Color3.fromRGB(60, 110, 200) or Color3.fromRGB(55, 55, 65)
     end)
     dumpBtn.MouseButton1Click:Connect(dumpArea)
+    retryBtn.MouseButton1Click:Connect(function()
+        retryOn = not retryOn
+        retryBtn.Text = retryOn and "Ulang:ON" or "Ulang:OFF"
+        retryBtn.BackgroundColor3 = retryOn and Color3.fromRGB(60, 110, 200) or Color3.fromRGB(55, 55, 65)
+    end)
     itemBox.FocusLost:Connect(function() rescanFlag = true end)
     areaBox.FocusLost:Connect(function() rescanFlag = true end)
+
+    -- ===== respawn & tunggu kembali ke lobby =====
+    local function respawnChar()
+        local hum = getChar()
+        if hum then pcall(function() hum.Health = 0 end) end
+        pcall(function()
+            if lp.Character then lp.Character:BreakJoints() end
+        end)
+    end
+
+    local function waitLobby()
+        task.wait(2)
+        for _ = 1, 40 do
+            if not running or not alive then return false end
+            local hum, hrp = getChar()
+            if hum and hrp then
+                local pr = findPrompt()
+                if pr then
+                    local pp = promptPos(pr)
+                    if pp and (pp - hrp.Position).Magnitude < 400 then return true end
+                end
+            end
+            task.wait(1.5)
+        end
+        return false
+    end
 
     -- ===== pasang auto-jalan ulang setelah teleport =====
     local function armTeleport()
@@ -1138,10 +1189,41 @@ local function main()
                     task.wait(0.5)
                 end
                 startScan()
-                log("Scan aktif: HIJAU = di Police Station. Tekan BERHENTI untuk menutup.")
-                while running and alive do task.wait(0.5) end
+                log("Scan aktif: HIJAU = di Police Station")
+                local t0 = os.clock()
+                local outcome = "stopped"
+                while running and alive do
+                    if insideCount > 0 then
+                        outcome = "found"
+                        break
+                    end
+                    if scanReady and areaInst and os.clock() - readyAt >= CONFIG.ScanWait then
+                        outcome = "none"
+                        break
+                    end
+                    if os.clock() - t0 > 90 then
+                        outcome = "stalled"
+                        break
+                    end
+                    task.wait(0.5)
+                end
+
+                if outcome == "found" then
+                    scanOutcome = "found"
+                    log("KETEMU: Helicopter Keys di Police Station! Tekan BERHENTI untuk menutup.")
+                    while running and alive do task.wait(0.5) end
+                    stopScan()
+                    return true
+                elseif outcome == "none" then
+                    scanOutcome = "none"
+                    log("Tidak ada Helicopter Keys di Police Station")
+                    stopScan()
+                    return true
+                elseif outcome == "stalled" then
+                    log("Area Police / scan tidak siap dalam 90 detik, berhenti")
+                end
                 stopScan()
-                return true
+                return false
             end,
         },
         -- {
@@ -1176,24 +1258,57 @@ local function main()
             return true
         end
 
-        local list = (phase == "town") and townSteps or steps
-        local done = runList(list)
-        if done and phase == "lobby" then
-            -- skrip tetap hidup kalau town ada di server yang sama: lanjut otomatis
-            log("Menunggu masuk town...")
-            setStatus("menunggu masuk town...")
-            for _ = 1, 40 do
-                if not running or not alive then break end
-                if detectPhase() == "town" then
-                    applyPhase("town")
-                    log("Fase town, lanjut scan")
-                    runList(townSteps)
+        local attempt = 0
+        while running and alive do
+            attempt = attempt + 1
+            if attempt > CONFIG.MaxAttempts then
+                log("Batas percobaan tercapai (" .. CONFIG.MaxAttempts .. ")")
+                break
+            end
+            log("=== Percobaan #" .. attempt .. " ===")
+
+            if phase == "lobby" then
+                if not runList(steps) then break end
+                log("Menunggu masuk town...")
+                setStatus("menunggu masuk town...")
+                local entered = false
+                for _ = 1, 40 do
+                    if not running or not alive then break end
+                    if detectPhase() == "town" then
+                        entered = true
+                        break
+                    end
+                    task.wait(1.5)
+                end
+                if not entered then
+                    log("Tidak berhasil masuk town, berhenti")
                     break
                 end
-                task.wait(1.5)
+                applyPhase("town")
+                log("Fase town, lanjut scan")
+            end
+
+            scanOutcome = nil
+            if not runList(townSteps) then break end
+
+            if scanOutcome == "found" then
+                notify("Auto JobBoard " .. VERSION, "KETEMU! Helicopter Keys (percobaan #" .. attempt .. ")")
+                break
+            elseif scanOutcome == "none" and retryOn then
+                log("Respawn ke lobby...")
+                setStatus("respawn ke lobby...")
+                respawnChar()
+                if not waitLobby() then
+                    log("Tidak kembali ke lobby, berhenti")
+                    break
+                end
+                applyPhase("lobby")
+                log("Kembali di lobby")
+            else
+                break
             end
         end
-        if done then
+        if scanOutcome ~= "found" then
             notify("Auto JobBoard " .. VERSION, "Selesai")
         end
         running = false
@@ -1274,6 +1389,7 @@ local function main()
         tracerBtn.Visible = not minimized
         otherBtn.Visible = not minimized
         dumpBtn.Visible = not minimized
+        retryBtn.Visible = not minimized
         startBtn.Visible = not minimized
         status.Visible = not minimized
         logBox.Visible = not minimized
