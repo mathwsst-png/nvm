@@ -1,8 +1,9 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.2.0"
+local VERSION = "v0.3.0"
 local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
@@ -506,8 +507,47 @@ local function main()
                 return true
             end,
         },
+        {
+            name = "Klik Start the night",
+            run = function()
+                setStatus("mencari tombol Start...")
+                local el
+                for _ = 1, 20 do
+                    el = findGui("startthenight")
+                    if el or not running or not alive then break end
+                    task.wait(0.3)
+                end
+                if not el then
+                    log("Tombol 'Start the night' tidak ditemukan")
+                    dumpGui()
+                    return false
+                end
+                local btn = clickableOf(el)
+                for attempt = 1, 3 do
+                    if not running or not alive then return false end
+                    local how
+                    if attempt == 1 then
+                        how = clickGui(btn)
+                    else
+                        how = vimClick(btn) and "mouse virtual" or "gagal"
+                    end
+                    log("Klik Start the night via " .. how .. " (" .. attempt .. "/3)")
+                    -- tunggu: kalau tombolnya hilang/UI tertutup berarti berhasil
+                    local t0 = os.clock()
+                    while os.clock() - t0 < 2.5 do
+                        if not btn.Parent or not guiVisible(btn) then
+                            log("UI tertutup, malam dimulai")
+                            return true
+                        end
+                        task.wait(0.2)
+                    end
+                end
+                log("Tombol masih terlihat, mungkin belum berhasil")
+                return false
+            end,
+        },
         -- {
-        --     name = "Langkah 3 ...",
+        --     name = "Langkah 4 ...",
         --     run = function() ... return true end,
         -- },
     }
