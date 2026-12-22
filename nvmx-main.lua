@@ -1,11 +1,13 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.1.0"
-local BUILD_DATE = "20 Des 2026"
+local VERSION = "v0.2.0"
+local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
     TargetName = "JobBoard",   -- bisa diubah juga lewat kotak di UI
+    TownName = "",             -- opsional: nama kota yang dipilih setelah tab Towns (mis. North Pole)
 }
 
 local function notify(title, text)
@@ -62,7 +64,7 @@ local function main()
     end
 
     local win = mk("Frame", gui, {
-        Size = UDim2.new(0, 300, 0, 270), Position = UDim2.new(0, 20, 0.25, 0),
+        Size = UDim2.new(0, 300, 0, 300), Position = UDim2.new(0, 20, 0.25, 0),
         BackgroundColor3 = Color3.fromRGB(22, 22, 26), BorderSizePixel = 0,
     })
     local title = mk("TextLabel", win, {
@@ -87,19 +89,25 @@ local function main()
         PlaceholderText = "Nama target (mis. JobBoard)", Text = CONFIG.TargetName,
         ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 14, BorderSizePixel = 0,
     })
+    local townBox = mk("TextBox", win, {
+        Size = UDim2.new(1, -16, 0, 28), Position = UDim2.new(0, 8, 0, 66),
+        BackgroundColor3 = Color3.fromRGB(40, 40, 48), TextColor3 = WHITE,
+        PlaceholderText = "Kota (opsional, mis. North Pole)", Text = CONFIG.TownName,
+        ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 14, BorderSizePixel = 0,
+    })
     local startBtn = mk("TextButton", win, {
-        Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 0, 68),
+        Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 0, 100),
         BackgroundColor3 = Color3.fromRGB(60, 140, 70), TextColor3 = WHITE, Text = "MULAI",
         Font = Enum.Font.GothamBold, TextSize = 15, BorderSizePixel = 0,
     })
     local status = mk("TextLabel", win, {
-        Size = UDim2.new(1, -16, 0, 18), Position = UDim2.new(0, 8, 0, 104),
+        Size = UDim2.new(1, -16, 0, 18), Position = UDim2.new(0, 8, 0, 136),
         BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(170, 170, 180),
         TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.Gotham,
         TextSize = 12, Text = "Status: siap",
     })
     local logBox = mk("TextLabel", win, {
-        Size = UDim2.new(1, -16, 1, -130), Position = UDim2.new(0, 8, 0, 124),
+        Size = UDim2.new(1, -16, 1, -162), Position = UDim2.new(0, 8, 0, 156),
         BackgroundColor3 = Color3.fromRGB(30, 30, 36), BorderSizePixel = 0,
         TextColor3 = WHITE, TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.Gotham,
@@ -303,6 +311,115 @@ local function main()
         return false
     end
 
+    -- ===== util klik elemen GUI =====
+    local GuiService = game:GetService("GuiService")
+
+    local function guiVisible(obj)
+        local cur = obj
+        while cur and cur ~= game do
+            if cur:IsA("GuiObject") and not cur.Visible then return false end
+            if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+            cur = cur.Parent
+        end
+        return obj.AbsoluteSize.X > 0 and obj.AbsoluteSize.Y > 0
+    end
+
+    local function guiText(o)
+        if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
+            return (string.gsub(o.Text, "<[^>]+>", ""))
+        end
+        return nil
+    end
+
+    local function clickableOf(o)
+        local cur = o
+        for _ = 1, 5 do
+            if not cur or cur:IsA("LayerCollector") then break end
+            if cur:IsA("GuiButton") then return cur end
+            cur = cur.Parent
+        end
+        return o
+    end
+
+    -- cari elemen GUI di PlayerGui: teks persis, nama persis, teks mengandung, nama mengandung
+    local function findGui(q)
+        local pg = lp:FindFirstChildOfClass("PlayerGui")
+        if not pg then return nil end
+        local desc = pg:GetDescendants()
+        local passes = {
+            function(d) local t = guiText(d) return t and norm(t) == q end,
+            function(d) return d:IsA("GuiObject") and norm(d.Name) == q end,
+            function(d) local t = guiText(d) return t and string.find(norm(t), q, 1, true) ~= nil end,
+            function(d) return d:IsA("GuiObject") and string.find(norm(d.Name), q, 1, true) ~= nil end,
+        }
+        for _, test in ipairs(passes) do
+            local first, firstBtn
+            for _, d in ipairs(desc) do
+                if d:IsA("GuiObject") and test(d) and guiVisible(d) then
+                    first = first or d
+                    if not firstBtn and clickableOf(d):IsA("GuiButton") then firstBtn = d end
+                end
+            end
+            if firstBtn or first then return firstBtn or first end
+        end
+        return nil
+    end
+
+    local function dumpGui()
+        local pg = lp:FindFirstChildOfClass("PlayerGui")
+        local out = {}
+        if pg then
+            for _, d in ipairs(pg:GetDescendants()) do
+                local t = guiText(d)
+                if t and t ~= "" and #out < 14 and guiVisible(d) then
+                    out[#out + 1] = string.sub(t, 1, 18)
+                end
+            end
+        end
+        log("Teks terlihat: " .. table.concat(out, " | "))
+    end
+
+    local function vimClick(obj)
+        local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+        if not ok or not vim then return false end
+        local inset = GuiService:GetGuiInset()
+        local sg = obj:FindFirstAncestorOfClass("ScreenGui")
+        local oy = (sg and not sg.IgnoreGuiInset) and inset.Y or 0
+        local c = obj.AbsolutePosition + obj.AbsoluteSize / 2
+        local x, y = c.X, c.Y + oy
+        pcall(function()
+            vim:SendMouseMoveEvent(x, y, game)
+            vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.wait(0.05)
+            vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end)
+        return true
+    end
+
+    -- klik: handler langsung (getconnections/firesignal) dulu, mouse virtual sebagai cadangan
+    local function clickGui(obj)
+        if obj:IsA("GuiButton") then
+            if type(getconnections) == "function" then
+                for _, sig in ipairs({"MouseButton1Click", "Activated", "MouseButton1Down"}) do
+                    local ok, conns = pcall(getconnections, obj[sig])
+                    if ok and type(conns) == "table" and #conns > 0 then
+                        for _, c in ipairs(conns) do
+                            pcall(function() c:Fire() end)
+                        end
+                        return "handler " .. sig
+                    end
+                end
+            end
+            if type(firesignal) == "function" then
+                pcall(firesignal, obj.MouseButton1Click)
+                pcall(firesignal, obj.Activated)
+                return "firesignal"
+            end
+        end
+        if vimClick(obj) then return "mouse virtual" end
+        return "gagal"
+    end
+
     -- ===== DAFTAR LANGKAH =====
     -- Tiap langkah: {name = "...", run = function() ... return true/false end}
     -- Tambahkan langkah berikutnya di bawah langkah 1.
@@ -350,8 +467,47 @@ local function main()
                 return false
             end,
         },
+        {
+            name = "Pilih tab Towns",
+            run = function()
+                setStatus("menunggu UI Job Board...")
+                local el
+                for _ = 1, 20 do
+                    el = findGui("towns")
+                    if el or not running or not alive then break end
+                    task.wait(0.3)
+                end
+                if not el then
+                    log("Tombol 'Towns' tidak ditemukan")
+                    dumpGui()
+                    return false
+                end
+                local btn = clickableOf(el)
+                log("Klik Towns (" .. btn.ClassName .. ") via " .. clickGui(btn))
+                task.wait(0.7)
+
+                local town = norm(townBox.Text or "")
+                if town ~= "" then
+                    local card
+                    for _ = 1, 10 do
+                        card = findGui(town)
+                        if card or not running or not alive then break end
+                        task.wait(0.3)
+                    end
+                    if not card then
+                        log("Kota '" .. townBox.Text .. "' tidak ditemukan")
+                        dumpGui()
+                        return false
+                    end
+                    local cb = clickableOf(card)
+                    log("Klik kota '" .. townBox.Text .. "' via " .. clickGui(cb))
+                    task.wait(0.7)
+                end
+                return true
+            end,
+        },
         -- {
-        --     name = "Langkah 2 ...",
+        --     name = "Langkah 3 ...",
         --     run = function() ... return true end,
         -- },
     }
@@ -401,10 +557,11 @@ local function main()
     minBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
         targetBox.Visible = not minimized
+        townBox.Visible = not minimized
         startBtn.Visible = not minimized
         status.Visible = not minimized
         logBox.Visible = not minimized
-        win.Size = minimized and UDim2.new(0, 300, 0, 32) or UDim2.new(0, 300, 0, 270)
+        win.Size = minimized and UDim2.new(0, 300, 0, 32) or UDim2.new(0, 300, 0, 300)
     end)
 
     local function shutdown()
