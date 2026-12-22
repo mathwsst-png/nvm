@@ -1,11 +1,13 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.4.1 (23 Des 2026): perbaikan macet saat klik Start (klik tidak lagi memblokir), langsung
+--                          lanjut scan setelah pindah ke town di server yang sama
 --   v0.4.0 (23 Des 2026): setelah teleport ke town skrip lanjut sendiri (queue_on_teleport) dan
 --                          scan Helicopter Keys: HIJAU kalau di Police Station + jarak
 --   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.4.0"
+local VERSION = "v0.4.1"
 local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
@@ -484,6 +486,14 @@ local function main()
     local rescanFlag = false
     local notifiedInside = false
     local areaLogged = nil
+    local boardPos = nil   -- posisi JobBoard (diisi langkah 1)
+
+    -- sudah jauh dari lobby (JobBoard) berarti sudah pindah ke town
+    local function leftLobby()
+        if not boardPos then return false end
+        local _, hrp = getChar()
+        return hrp ~= nil and (hrp.Position - boardPos).Magnitude > 150
+    end
 
     local function posOf(inst)
         if inst:IsA("Model") then
@@ -897,7 +907,7 @@ local function main()
             return false
         end
         if not url or url == "" then
-            log("ScriptUrl kosong: isi CONFIG.ScriptUrl agar lanjut otomatis di town")
+            log("ScriptUrl kosong (tidak masalah kalau town di server yang sama)")
             return false
         end
         local code = 'local g = (getgenv and getgenv()) or _G; '
@@ -939,6 +949,7 @@ local function main()
                     log("Posisi prompt tidak diketahui")
                     return false
                 end
+                boardPos = pos
                 local _, hrp = getChar()
                 local dist = hrp and (pos - hrp.Position).Magnitude or 0
                 log(string.format("Target: %s (%d stud)", prompt.Parent and prompt.Parent.Name or "?", math.floor(dist + 0.5)))
@@ -1020,18 +1031,27 @@ local function main()
                 armTeleport()
                 for attempt = 1, 3 do
                     if not running or not alive then return false end
-                    local how
-                    if attempt == 1 then
-                        how = clickGui(btn)
-                    else
-                        how = vimClick(btn) and "mouse virtual" or "gagal"
-                    end
-                    log("Klik Start the night via " .. how .. " (" .. attempt .. "/3)")
-                    -- tunggu: kalau tombolnya hilang/UI tertutup berarti berhasil
+                    log("Klik Start the night (" .. attempt .. "/3)")
+                    -- klik di thread terpisah: handler game bisa menahan thread selama loading
+                    task.spawn(function()
+                        local how
+                        if attempt == 1 then
+                            how = clickGui(btn)
+                        else
+                            how = vimClick(btn) and "mouse virtual" or "gagal"
+                        end
+                        log("  via " .. how)
+                    end)
+                    -- berhasil kalau UI tertutup atau karakter sudah jauh dari lobby
                     local t0 = os.clock()
-                    while os.clock() - t0 < 2.5 do
+                    while os.clock() - t0 < 5 do
+                        if not running or not alive then return false end
                         if not btn.Parent or not guiVisible(btn) then
                             log("UI tertutup, malam dimulai")
+                            return true
+                        end
+                        if leftLobby() then
+                            log("Sudah pindah ke town")
                             return true
                         end
                         task.wait(0.2)
@@ -1067,30 +1087,50 @@ local function main()
     }
 
     local phase = "lobby"
+    local detectPhase, applyPhase
 
     local function runAll()
         running = true
         startBtn.Text = "BERHENTI"
         startBtn.BackgroundColor3 = Color3.fromRGB(170, 60, 60)
         notify("Auto JobBoard " .. VERSION, "Mulai")
+        local function runList(list)
+            for i, step in ipairs(list) do
+                if not running or not alive then return false end
+                log("[" .. i .. "/" .. #list .. "] " .. step.name)
+                local ok, res = pcall(step.run)
+                if not ok then
+                    log("ERROR: " .. tostring(res))
+                    notify("Auto JobBoard ERROR", string.sub(tostring(res), 1, 150))
+                    return false
+                end
+                if not res then
+                    log("Langkah gagal, berhenti")
+                    return false
+                end
+            end
+            return true
+        end
+
         local list = (phase == "town") and townSteps or steps
-        for i, step in ipairs(list) do
-            if not running or not alive then break end
-            log("[" .. i .. "/" .. #list .. "] " .. step.name)
-            local ok, res = pcall(step.run)
-            if not ok then
-                log("ERROR: " .. tostring(res))
-                notify("Auto JobBoard ERROR", string.sub(tostring(res), 1, 150))
-                break
+        local done = runList(list)
+        if done and phase == "lobby" then
+            -- skrip tetap hidup kalau town ada di server yang sama: lanjut otomatis
+            log("Menunggu masuk town...")
+            setStatus("menunggu masuk town...")
+            for _ = 1, 40 do
+                if not running or not alive then break end
+                if detectPhase() == "town" then
+                    applyPhase("town")
+                    log("Fase town, lanjut scan")
+                    runList(townSteps)
+                    break
+                end
+                task.wait(1.5)
             end
-            if not res then
-                log("Langkah gagal, berhenti")
-                break
-            end
-            if i == #list then
-                log("Semua langkah selesai")
-                notify("Auto JobBoard " .. VERSION, "Selesai")
-            end
+        end
+        if done then
+            notify("Auto JobBoard " .. VERSION, "Selesai")
         end
         running = false
         if alive then
@@ -1111,13 +1151,22 @@ local function main()
         return false
     end
 
-    local function detectPhase()
-        if findPrompt() then return "lobby" end
+    detectPhase = function()
+        if leftLobby() then return "town" end
+        local pr = findPrompt()
+        if pr then
+            local pp = promptPos(pr)
+            local _, hrp = getChar()
+            -- JobBoard ada tapi jauh (>300 stud): kita bukan di lobby
+            if not (pp and hrp and (pp - hrp.Position).Magnitude > 300) then
+                return "lobby"
+            end
+        end
         if genv.AutoJobBoardPhase == "town" or looksLikeTown() then return "town" end
         return "lobby"
     end
 
-    local function applyPhase(ph)
+    applyPhase = function(ph)
         phase = ph
         title.Text = "Auto JobBoard " .. VERSION .. " [" .. ph .. "]"
     end
