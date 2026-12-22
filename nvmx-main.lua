@@ -1,5 +1,6 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.6.0 (23 Des 2026): outline hijau untuk tool/item di area Police Station
 --   v0.5.0 (23 Des 2026): siklus otomatis: scan town -> kalau Helicopter Keys tidak ada di
 --                          Police Station, respawn ke lobby dan ulangi; berhenti kalau ketemu
 --   v0.4.2 (23 Des 2026): tombol "Isi Police" = daftar nama objek di dalam area Police Station
@@ -10,7 +11,7 @@
 --   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.5.0"
+local VERSION = "v0.6.0"
 local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
@@ -496,7 +497,7 @@ local function main()
     local tracerOn = true
     local showOther = true
     local scanning = false
-    local MAX_HL = 30
+    local MAX_HL = 6
     local renderConn, addConn, remConn
     local areaInst, areaMin, areaMax
     local lastAreaSearch = -100
@@ -654,7 +655,85 @@ local function main()
         marks[inst] = m
     end
 
+    -- ===== outline hijau semua tool/item di dalam area Police =====
+    local toolMarks, lastToolScan = {}, 0
+
+    local function clearToolMarks()
+        for inst, h in pairs(toolMarks) do
+            h:Destroy()
+            toolMarks[inst] = nil
+        end
+        lastToolScan = 0
+    end
+
+    local function isPickup(d)
+        if d:IsA("Tool") then return true end
+        if d:IsA("ProximityPrompt") or d:IsA("ClickDetector") or d.ClassName == "DragDetector" then
+            return false
+        end
+        if not d:IsA("Model") or d:FindFirstChildOfClass("Humanoid") then return false end
+        local size = d:GetExtentsSize()
+        if math.max(size.X, size.Y, size.Z) > 8 then return false end
+        if d:FindFirstChildWhichIsA("ProximityPrompt", true)
+            or d:FindFirstChildWhichIsA("ClickDetector", true)
+            or d:FindFirstChild("DragDetector", true) then
+            return true
+        end
+        local p = d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart", true)
+        return p ~= nil and not p.Anchored
+    end
+
+    local function scanTools()
+        if not areaMin or os.clock() - lastToolScan < 3 then return end
+        lastToolScan = os.clock()
+        local found, list, n = {}, {}, 0
+        local me = myPos()
+        for _, d in ipairs(workspace:GetDescendants()) do
+            n = n + 1
+            if n % 1500 == 0 then task.wait() end
+            if (d:IsA("Model") or d:IsA("Tool")) and isPickup(d) then
+                local p = posOf(d)
+                local par, skip = d, false
+                while par and par ~= workspace do
+                    if found[par] or known[par] or par:FindFirstChildOfClass("Humanoid") then
+                        skip = true
+                        break
+                    end
+                    par = par.Parent
+                end
+                if p and not skip and inBox(p, areaMin, areaMax, CONFIG.AreaMargin) then
+                    found[d] = true
+                    list[#list + 1] = {inst = d, dist = me and (p - me).Magnitude or 0}
+                end
+            end
+        end
+        if not scanning then return end
+        table.sort(list, function(a, b) return a.dist < b.dist end)
+        local keep = {}
+        -- Roblox hanya menampilkan sekitar 31 Highlight sekaligus
+        for i = 1, math.min(#list, 25) do
+            local inst = list[i].inst
+            keep[inst] = true
+            if not toolMarks[inst] then
+                local h = Instance.new("Highlight")
+                h.Adornee = inst
+                h.FillTransparency = 1
+                h.OutlineColor = GREEN
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Parent = holder
+                toolMarks[inst] = h
+            end
+        end
+        for inst, h in pairs(toolMarks) do
+            if not keep[inst] then
+                h:Destroy()
+                toolMarks[inst] = nil
+            end
+        end
+    end
+
     local function clearMarks()
+        clearToolMarks()
         for inst in pairs(marks) do unmark(inst) end
     end
 
@@ -819,6 +898,8 @@ local function main()
             areaLogged = areaInst
             log("Area: " .. areaInst:GetFullName())
         end
+
+        scanTools()
 
         local insideN, otherN, nearest = 0, 0, nil
         local arr = {}
