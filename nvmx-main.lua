@@ -1,5 +1,6 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.4.2 (23 Des 2026): tombol "Isi Police" = daftar nama objek di dalam area Police Station
 --   v0.4.1 (23 Des 2026): perbaikan macet saat klik Start (klik tidak lagi memblokir), langsung
 --                          lanjut scan setelah pindah ke town di server yang sama
 --   v0.4.0 (23 Des 2026): setelah teleport ke town skrip lanjut sendiri (queue_on_teleport) dan
@@ -7,7 +8,7 @@
 --   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.4.1"
+local VERSION = "v0.4.2"
 local BUILD_DATE = "23 Des 2026"
 
 local CONFIG = {
@@ -125,14 +126,19 @@ local function main()
         Font = Enum.Font.GothamBold, TextSize = 15, BorderSizePixel = 0,
     })
     local tracerBtn = mk("TextButton", win, {
-        Size = UDim2.new(0.5, -12, 0, 26), Position = UDim2.new(0, 8, 0, 168),
+        Size = UDim2.new(1 / 3, -10, 0, 26), Position = UDim2.new(0, 8, 0, 168),
         BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Garis",
         Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
     })
     local otherBtn = mk("TextButton", win, {
-        Size = UDim2.new(0.5, -12, 0, 26), Position = UDim2.new(0.5, 4, 0, 168),
-        BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Lainnya (kuning)",
-        Font = Enum.Font.GothamSemibold, TextSize = 12, BorderSizePixel = 0,
+        Size = UDim2.new(1 / 3, -8, 0, 26), Position = UDim2.new(1 / 3, 4, 0, 168),
+        BackgroundColor3 = Color3.fromRGB(60, 110, 200), TextColor3 = WHITE, Text = "Lainnya",
+        Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
+    })
+    local dumpBtn = mk("TextButton", win, {
+        Size = UDim2.new(1 / 3, -12, 0, 26), Position = UDim2.new(2 / 3, 4, 0, 168),
+        BackgroundColor3 = Color3.fromRGB(55, 55, 65), TextColor3 = WHITE, Text = "Isi Police",
+        Font = Enum.Font.GothamSemibold, TextSize = 13, BorderSizePixel = 0,
     })
     local status = mk("TextLabel", win, {
         Size = UDim2.new(1, -16, 0, 34), Position = UDim2.new(0, 8, 0, 198),
@@ -853,6 +859,63 @@ local function main()
         end
     end
 
+    -- daftar nama objek (Model/Tool) yang posisinya di dalam area, di luar struktur bangunan
+    local function dumpArea()
+        if not areaInst or not areaMin then
+            log("Area belum ketemu, tidak bisa membaca isinya")
+            return
+        end
+        log("Membaca isi area...")
+        task.spawn(function()
+            local counts, names, n = {}, {}, 0
+            local related = {}
+            for _, d in ipairs(workspace:GetDescendants()) do
+                n = n + 1
+                if n % 1500 == 0 then task.wait() end
+                if d:IsA("Model") or d:IsA("Tool") then
+                    local nm = d.Name
+                    local qn = norm(nm)
+                    local underArea = d:IsDescendantOf(areaInst)
+                    if underArea then
+                        if string.find(qn, "key", 1, true) or string.find(qn, "heli", 1, true)
+                            or string.find(qn, "spawn", 1, true) then
+                            related[#related + 1] = nm
+                        end
+                    else
+                        local p = posOf(d)
+                        if p and inBox(p, areaMin, areaMax, CONFIG.AreaMargin) then
+                            if not counts[nm] then
+                                counts[nm] = 0
+                                names[#names + 1] = nm
+                            end
+                            counts[nm] = counts[nm] + 1
+                        end
+                    end
+                end
+            end
+            table.sort(names, function(a, b) return counts[a] > counts[b] end)
+            local out = {}
+            for i = 1, math.min(14, #names) do
+                out[#out + 1] = names[i] .. " x" .. counts[names[i]]
+            end
+            if #out == 0 then
+                log("Isi area: tidak ada objek lain di dalam kotak area")
+            else
+                log("Isi area (" .. #names .. " jenis): " .. table.concat(out, ", "))
+            end
+            if #related > 0 then
+                local seen, rel = {}, {}
+                for _, nm in ipairs(related) do
+                    if not seen[nm] and #rel < 10 then
+                        seen[nm] = true
+                        rel[#rel + 1] = nm
+                    end
+                end
+                log("Mirip key/heli/spawn di dalam model: " .. table.concat(rel, ", "))
+            end
+        end)
+    end
+
     local function startScan()
         if scanning then return end
         scanning = true
@@ -893,6 +956,7 @@ local function main()
         showOther = not showOther
         otherBtn.BackgroundColor3 = showOther and Color3.fromRGB(60, 110, 200) or Color3.fromRGB(55, 55, 65)
     end)
+    dumpBtn.MouseButton1Click:Connect(dumpArea)
     itemBox.FocusLost:Connect(function() rescanFlag = true end)
     areaBox.FocusLost:Connect(function() rescanFlag = true end)
 
@@ -1209,6 +1273,7 @@ local function main()
         areaBox.Visible = not minimized
         tracerBtn.Visible = not minimized
         otherBtn.Visible = not minimized
+        dumpBtn.Visible = not minimized
         startBtn.Visible = not minimized
         status.Visible = not minimized
         logBox.Visible = not minimized
