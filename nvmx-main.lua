@@ -1,4 +1,4 @@
-local VERSION = "v2.5"
+local VERSION = "v2.6"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -41,6 +41,15 @@ local function resolve(d)
     if obj ~= workspace then return obj end
 end
 
+-- benda yang semua part-nya transparan dianggap belum spawn
+local function visible(o)
+    if o:IsA("BasePart") and o.Transparency < 0.95 then return true end
+    for _, x in ipairs(o:GetDescendants()) do
+        if x:IsA("BasePart") and x.Transparency < 0.95 then return true end
+    end
+    return false
+end
+
 -- hasil: objek, label, pola yang cocok (nil kalau bukan target)
 local function target(d)
     -- label buatan script sendiri jangan ikut terdeteksi
@@ -60,7 +69,9 @@ local function target(d)
     for _, x in ipairs(obj:GetDescendants()) do
         sneaker = sneaker or isKey(x, shoe)
     end
-    if sneaker then return obj, "ZEBRA LIMITED", {"zebra"} end
+    -- part bernama zebra yang disembunyikan juga tidak dihitung
+    if d:IsA("BasePart") and match(d.Name, {"zebra"}) and not visible(d) then return end
+    if sneaker and visible(obj) then return obj, "ZEBRA LIMITED", {"zebra"} end
 end
 
 -- urutan tampil: makin kecil makin atas
@@ -252,7 +263,7 @@ local function mark(d)
         end
         m = m.Parent
     end
-    local line = "[" .. label .. "] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d, patterns)
+    local line = "[" .. label .. "] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d, patterns) .. " | posisi: " .. tostring(obj:GetPivot().Position)
     results[#results + 1] = line
     list.Text = report()
     print(line)
