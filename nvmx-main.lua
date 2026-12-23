@@ -1,5 +1,4 @@
-
-local VERSION = "v2.2"
+local VERSION = "v2.3"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -91,13 +90,21 @@ local function loadArea()
         return
     end
     local center = station:GetPivot().Position
+    -- diminta sekaligus, ditunggu paling lama 3 detik
+    local pending = 0
     for _, x in ipairs({0, -60, 60}) do
         for _, z in ipairs({0, -60, 60}) do
-            pcall(function()
-                lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
+            pending = pending + 1
+            task.spawn(function()
+                pcall(function()
+                    lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
+                end)
+                pending = pending - 1
             end)
         end
     end
+    local start = os.clock()
+    while pending > 0 and os.clock() - start < 3 do task.wait(0.1) end
 end
 
 local found, results = {}, {}
@@ -260,17 +267,22 @@ local busy = false
 local function scan()
     if busy then return end
     busy = true
-    status.Text = "Scanning..."
-    pcall(function()
+    status.Text = "Memuat area..."
+    local ok, err = pcall(function()
         loadArea()
-        for _, d in ipairs(workspace:GetDescendants()) do
-            pcall(function()
-                mark(d)
-            end)
+        local all = workspace:GetDescendants()
+        for i, d in ipairs(all) do
+            pcall(mark, d)
+            -- jeda berkala supaya game tidak freeze
+            if i % 2000 == 0 then
+                status.Text = string.format("Scanning %d/%d", i, #all)
+                task.wait()
+            end
         end
+        list.Text = report()
+        copy()
     end)
-    list.Text = report()
-    copy()
+    if not ok then status.Text = "Error: " .. tostring(err) end
     busy = false
 end
 
@@ -382,11 +394,12 @@ local function scanTools(filter, title, onlyStation, radius)
         assert(not radius or me, "karakter belum ada")
         -- semua target di map, termasuk yang bukan class Tool
         local hits = {}
-        for _, d in ipairs(workspace:GetDescendants()) do
+        for i, d in ipairs(workspace:GetDescendants()) do
             pcall(function()
                 local obj, label = target(d)
                 if obj then hits[obj] = label end
             end)
+            if i % 2000 == 0 then task.wait() end
         end
         for _, d in ipairs(radius and nearby(me, radius) or workspace:GetDescendants()) do
             if filter(d, hits) and not (char and d:IsDescendantOf(char)) then
