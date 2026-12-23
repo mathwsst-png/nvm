@@ -1,5 +1,8 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v2.2 (24 Des 2026): semua kunci baru ditahan, sejauh apa pun dan di area mana pun
+--   v2.1 (24 Des 2026): pulang lewat Job Board (tahan prompt), tidak respawn lagi;
+--                          kunci sisa ronde sebelumnya tidak dihitung
 --   v2.0 (24 Des 2026): langsung mulai di lobby tanpa menekan MULAI
 --   v0.9.0 (24 Des 2026): kunci di Police Station ATAU dekat karakter ditahan sampai bergerak,
 --                          termasuk kunci baru yang muncul belakangan
@@ -18,7 +21,7 @@
 --   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v2.0"
+local VERSION = "v2.2"
 local BUILD_DATE = "24 Des 2026"
 
 local CONFIG = {
@@ -27,7 +30,6 @@ local CONFIG = {
     ItemName = "HelicopterKeys", -- item yang discan di town
     AreaName = "Police",         -- area tempat item dianggap "ada" (model/folder PoliceStation)
     AutoStart = true,            -- di lobby langsung jalan ke JobBoard
-    NearRadius = 100,            -- kunci sedekat ini (stud) dari karakter juga ditahan
     AreaMargin = 12,             -- toleransi (stud) di sekitar kotak area
     ScanWait = 6,                -- detik menunggu setelah scan awal selesai sebelum memutuskan "tidak ada"
     AutoRetry = true,            -- kalau tidak ada: respawn ke lobby lalu ulangi
@@ -1063,7 +1065,10 @@ local function main()
         end)
     end
 
+    local lastKeys = {}
     local function stopScan()
+        lastKeys = {}
+        for inst in pairs(known) do lastKeys[#lastKeys + 1] = inst end
         scanning = false
         scanReady = false
         insideCount = 0
@@ -1284,8 +1289,12 @@ local function main()
         },
     }
 
+    -- kunci yang sudah ada di ronde sebelumnya (bukan kunci baru)
+    genv.AutoJobBoardOldKeys = genv.AutoJobBoardOldKeys or setmetatable({}, {__mode = "k"})
+    local oldKeys = genv.AutoJobBoardOldKeys
+
     local function isHeld(m)
-        return m.inside or m.dist <= CONFIG.NearRadius
+        return not oldKeys[m.inst]
     end
 
     local function hasHeldKey()
@@ -1325,7 +1334,8 @@ local function main()
                 local pos = isHeld(m) and markPos(m)
                 if pos and not tracked(inst, pos) then
                     keys[#keys + 1] = {inst = inst, pos = pos}
-                    log("Kunci ditahan (" .. math.floor(m.dist + 0.5) .. " stud), total " .. #keys)
+                    local me = myPos()
+                    log("Kunci ditahan (" .. (me and math.floor((pos - me).Magnitude) or "?") .. " stud), total " .. #keys)
                 end
             end
         end
@@ -1355,6 +1365,42 @@ local function main()
             end
             task.wait(0.3)
         end
+        return false
+    end
+
+    -- pulang: jalan ke Job Board di town lalu tahan prompt-nya sampai pindah
+    local function goHome()
+        setStatus("pulang lewat Job Board...")
+        local prompt = findPrompt()
+        local pos = prompt and promptPos(prompt)
+        if not pos then
+            log("Job Board di town tidak ditemukan")
+            return false
+        end
+        local range = math.max(3, prompt.MaxActivationDistance * 0.7)
+        if not walkTo(pos, range) then
+            log("Tidak sampai ke Job Board")
+            return false
+        end
+        local char = lp.Character
+        local function left()
+            local me = myPos()
+            return not prompt:IsDescendantOf(workspace) or lp.Character ~= char
+                or (me ~= nil and (me - pos).Magnitude > 150)
+        end
+        for attempt = 1, 3 do
+            if not running or not alive then return false end
+            log("Tahan Job Board untuk pulang (" .. attempt .. "/3)")
+            pcall(function() prompt:InputHoldBegin() end)
+            local t0 = os.clock()
+            while running and alive and not left() and os.clock() - t0 < prompt.HoldDuration + 8 do
+                task.wait(0.2)
+            end
+            pcall(function() prompt:InputHoldEnd() end)
+            if left() then return true end
+            task.wait(1)
+        end
+        dumpGui()
         return false
     end
 
@@ -1390,7 +1436,7 @@ local function main()
 
                 if outcome == "found" then
                     scanOutcome = "found"
-                    log("KETEMU: Helicopter Keys di dekatmu / Police Station! Ditahan...")
+                    log("KETEMU: Helicopter Keys baru! Ditahan...")
                     notify("Auto JobBoard " .. VERSION, "KETEMU! Helicopter Keys")
                     if watchKeys() and running and alive then
                         if retryOn then
@@ -1405,7 +1451,7 @@ local function main()
                     return true
                 elseif outcome == "none" then
                     scanOutcome = "none"
-                    log("Tidak ada Helicopter Keys di dekatmu / Police Station")
+                    log("Tidak ada Helicopter Keys baru")
                     -- Ulang:OFF = scan dan outline tetap aktif sampai BERHENTI ditekan
                     while running and alive and not retryOn do task.wait(0.5) end
                     stopScan()
@@ -1487,9 +1533,11 @@ local function main()
                 break
             elseif (scanOutcome == "none" or scanOutcome == "moved") and retryOn then
                 if scanOutcome == "moved" then log("Kunci bergerak, pulang!") end
-                log("Respawn ke lobby...")
-                setStatus("respawn ke lobby...")
-                respawnChar()
+                if not goHome() then
+                    log("Gagal pulang lewat Job Board, berhenti")
+                    break
+                end
+                for _, inst in ipairs(lastKeys) do oldKeys[inst] = true end
                 if not waitLobby() then
                     log("Tidak kembali ke lobby, berhenti")
                     break
