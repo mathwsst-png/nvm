@@ -1,4 +1,4 @@
-local VERSION = "v1.9"
+local VERSION = "v2.1"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -46,23 +46,30 @@ local function target(d)
     -- label buatan script sendiri jangan ikut terdeteksi
     if d.Name == "KeyOutline" or d:FindFirstAncestor("KeyOutline") then return end
     local key = isKey(d)
-    if not key and not isKey(d, {"zebra"}) then return end
+    local words = {"zebra", "limitededition"}
+    if not key and not isKey(d, words) then return end
     local obj = resolve(d)
     if not obj then return end
     if key then return obj, "KUNCI HELI", PATTERNS end
 
-    -- zebra: hanya Tool atau benda kecil, bukan zebra cross / bangunan
+    -- hanya Tool atau benda kecil, bukan zebra cross / bangunan / papan toko
     if norm(d:GetFullName()):find("zebracross", 1, true) then return end
     if not obj:IsA("Tool") then
         local size = obj:IsA("BasePart") and obj.Size or obj:GetExtentsSize()
         if math.max(size.X, size.Y, size.Z) > 8 then return end
     end
-    local limited = isKey(obj, {"limited"})
+    -- kedua kata bisa tersimpan di bagian yang berbeda, jadi cek objek + isinya
+    local zebra, limited = isKey(obj, {"zebra"}), isKey(obj, {"limitededition"})
     for _, x in ipairs(obj:GetDescendants()) do
-        limited = limited or isKey(x, {"limited"})
+        zebra = zebra or isKey(x, {"zebra"})
+        limited = limited or isKey(x, {"limitededition"})
     end
-    return obj, limited and "ZEBRA LIMITED" or "ZEBRA?", {"zebra"}
+    local label = zebra and (limited and "ZEBRA LIMITED" or "ZEBRA") or "LIMITED EDITION"
+    return obj, label, words
 end
+
+-- urutan tampil: makin kecil makin atas
+local RANK = {["KUNCI HELI"] = 1, ["ZEBRA LIMITED"] = 2, ["ZEBRA"] = 3, ["LIMITED EDITION"] = 4}
 
 -- label target untuk satu tool/objek, termasuk isi di dalamnya
 local function labelOf(inst)
@@ -151,8 +158,12 @@ list.TextXAlignment = Enum.TextXAlignment.Left
 list.TextYAlignment = Enum.TextYAlignment.Top
 
 local function report()
-    if #results == 0 then return "[Scan] HeliKey / Zebra belum ketemu" end
-    table.sort(results) -- KUNCI HELI, lalu ZEBRA LIMITED, lalu ZEBRA?
+    if #results == 0 then return "[Scan] HeliKey / Zebra / Limited Edition belum ketemu" end
+    table.sort(results, function(x, y)
+        local rx, ry = RANK[x:match("^%[(.-)%]")], RANK[y:match("^%[(.-)%]")]
+        if rx ~= ry then return rx < ry end
+        return x < y
+    end)
     return table.concat(results, "\n")
 end
 
@@ -269,7 +280,7 @@ local conn = workspace.DescendantAdded:Connect(function(d)
 end)
 
 -- ===== daftar tool, outline, label posisi =====
-local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS (HeliKey + Zebra)")
+local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN SEMUA TOOLS")
 local marks = {}
 -- BillboardGui tidak tampil kalau ditaruh di dalam ScreenGui, jadi pakai folder sendiri
 local oldFolder = parent:FindFirstChild("HeliKeyMarks")
@@ -361,15 +372,24 @@ local function scanTools(filter, title, onlyStation, radius)
                 and math.abs(r.Y) <= boxSize.Y / 2 + 30
         end
         assert(not radius or me, "karakter belum ada")
+        -- semua target di map, termasuk yang bukan class Tool
+        local hits = {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            pcall(function()
+                local obj, label = target(d)
+                if obj then hits[obj] = label end
+            end)
+        end
         for _, d in ipairs(radius and nearby(me, radius) or workspace:GetDescendants()) do
-            if filter(d) and not (char and d:IsDescendantOf(char)) then
+            if filter(d, hits) and not (char and d:IsDescendantOf(char)) then
                 local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
-                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, label = labelOf(d), dist = me and (pos - me).Magnitude or 0} end
+                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, label = hits[d] or labelOf(d), dist = me and (pos - me).Magnitude or 0} end
             end
         end
         -- target selalu di atas, sisanya urut jarak
         table.sort(tools, function(a, b)
-            if (a.label ~= nil) ~= (b.label ~= nil) then return a.label ~= nil end
+            local ra, rb = RANK[a.label] or 9, RANK[b.label] or 9
+            if ra ~= rb then return ra < rb end
             return a.dist < b.dist
         end)
 
@@ -385,11 +405,17 @@ local function scanTools(filter, title, onlyStation, radius)
         for _, n in ipairs(names) do lines[#lines + 1] = n .. " x" .. counts[n] end
         lines[#lines + 1] = "---"
         for i, t in ipairs(tools) do
+            -- atribut ikut ditulis, nama asli item kadang disimpan di situ
+            local attrs = {}
+            for k, v in pairs(t.inst:GetAttributes()) do
+                attrs[#attrs + 1] = k .. "=" .. tostring(v)
+            end
             lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
                 i, (t.label and "[" .. t.label .. "] " or "") .. t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
+                .. (#attrs > 0 and " | " .. table.concat(attrs, ", ") or "")
 
             -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
-            if i <= 30 then
+            if t.label and i <= 30 then
                 local h = Instance.new("Highlight")
                 h.Name = "ToolOutline"
                 h.Adornee = t.inst
@@ -400,7 +426,7 @@ local function scanTools(filter, title, onlyStation, radius)
                 marks[#marks + 1] = h
             end
 
-            if i > 80 then continue end
+            if not t.label or i > 80 then continue end
             local tag = Instance.new("BillboardGui")
             tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
             tag.Size = UDim2.fromOffset(150, 20)
@@ -427,7 +453,7 @@ local function scanTools(filter, title, onlyStation, radius)
     busy = false
 end
 
-toolsBtn.Activated:Connect(function() scanTools(function(d) return isTool(d) and labelOf(d) ~= nil end, "Tools target") end)
+toolsBtn.Activated:Connect(function() scanTools(function(d, hits) return isTool(d) or hits[d] ~= nil end, "Tools") end)
 local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
 lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
 local nearBtn = make("TextButton", 8, 360, 304, 32, "SCAN SEKITAR (40 stud)")
