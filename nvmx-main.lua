@@ -1,4 +1,4 @@
-
+local VERSION = "v1.2"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -82,7 +82,7 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys")
+make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys " .. VERSION)
 local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
 local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
 local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
