@@ -1,5 +1,4 @@
-
-local VERSION = "v1.3"
+local VERSION = "v1.4"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -64,7 +63,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 250)
+frame.Size = UDim2.fromOffset(320, 288)
 frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -93,6 +92,7 @@ local status = make("TextLabel", 8, 78, 304, 22, "Siap")
 local scroll = Instance.new("ScrollingFrame")
 scroll.Position = UDim2.fromOffset(8, 104)
 scroll.Size = UDim2.fromOffset(304, 138)
+
 scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
 scroll.CanvasSize = UDim2.new()
 scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -194,6 +194,91 @@ local conn = workspace.DescendantAdded:Connect(function(d)
     end)
 end)
 
+-- ===== semua tool: daftar, outline, label posisi =====
+local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS")
+local marks = {}
+-- BillboardGui tidak tampil kalau ditaruh di dalam ScreenGui, jadi pakai folder sendiri
+local oldFolder = parent:FindFirstChild("HeliKeyMarks")
+if oldFolder then oldFolder:Destroy() end
+local folder = Instance.new("Folder")
+folder.Name = "HeliKeyMarks"
+folder.Parent = parent
+
+local function clearTools()
+    for _, o in ipairs(marks) do o:Destroy() end
+    marks = {}
+end
+
+local function isTool(d)
+    if d:IsA("Tool") then return true end
+    local par = d.Parent
+    if not par or not (d:IsA("Model") or d:IsA("BasePart")) then return false end
+    local n = norm(par.Name)
+    return n == "tool" or n == "tools"
+end
+
+local function scanTools()
+    if busy then return end
+    busy = true
+    status.Text = "Scanning tools..."
+    local ok, err = pcall(function()
+        loadArea()
+        clearTools()
+        local char = lp.Character
+        local me = char and char:GetPivot().Position
+        local tools = {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if isTool(d) and not (char and d:IsDescendantOf(char)) then
+                local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
+                tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0}
+            end
+        end
+        table.sort(tools, function(a, b) return a.dist < b.dist end)
+
+        local lines = {"[Tools] total: " .. #tools}
+        for i, t in ipairs(tools) do
+            lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
+                i, t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
+
+            -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
+            if i <= 30 then
+                local h = Instance.new("Highlight")
+                h.Name = "ToolOutline"
+                h.Adornee = t.inst
+                h.FillTransparency = 1
+                h.OutlineColor = GREEN
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Parent = folder
+                marks[#marks + 1] = h
+            end
+
+            local tag = Instance.new("BillboardGui")
+            tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
+            tag.Size = UDim2.fromOffset(150, 20)
+            tag.AlwaysOnTop = true
+            tag.Parent = folder
+            local text = Instance.new("TextLabel")
+            text.Size = UDim2.fromScale(1, 1)
+            text.BackgroundTransparency = 1
+            text.TextColor3 = GREEN
+            text.TextStrokeTransparency = 0
+            text.TextSize = 14
+            text.Text = i .. ". " .. t.inst.Name
+            text.Parent = tag
+            marks[#marks + 1] = tag
+        end
+
+        local out = table.concat(lines, "\n")
+        list.Text = out
+        print(out)
+        local copied = pcall(function() (setclipboard or toclipboard)(out) end)
+        status.Text = "Tools: " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
+    end)
+    if not ok then status.Text = "Error: " .. tostring(err) end
+    busy = false
+end
+
+toolsBtn.Activated:Connect(scanTools)
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
 closeBtn.Activated:Connect(function()
@@ -202,6 +287,7 @@ closeBtn.Activated:Connect(function()
         local h = obj:FindFirstChild("KeyOutline")
         if h then h:Destroy() end
     end
+    folder:Destroy()
     gui:Destroy()
 end)
 
