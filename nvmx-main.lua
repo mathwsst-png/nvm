@@ -1,4 +1,4 @@
-local VERSION = "v2.8"
+local VERSION = "v2.9"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -397,6 +397,10 @@ local function nearby(center, radius)
     return out
 end
 
+local function isSneaker(d)
+    return norm(d.Name):find("limitedsneaker", 1, true) ~= nil
+end
+
 local function scanTools(filter, title, onlyStation, radius)
     if busy then return end
     busy = true
@@ -445,15 +449,28 @@ local function scanTools(filter, title, onlyStation, radius)
         end)
 
         local lines = {"[" .. title .. "] total: " .. #tools}
-        -- ringkasan nama dulu supaya item yang jarang gampang terlihat
-        local counts, names = {}, {}
+        -- ringkasan nama: Limited Sneakers dulu (Zebra paling atas), lalu tool lain
+        local counts, sneakers, others, zebra, total = {}, {}, {}, {}, 0
         for _, t in ipairs(tools) do
             local n = t.inst.Name
-            if not counts[n] then counts[n] = 0; names[#names + 1] = n end
+            local group = isSneaker(t.inst) and sneakers or others
+            if not counts[n] then counts[n] = 0; group[#group + 1] = n end
             counts[n] = counts[n] + 1
+            if group == sneakers then total = total + 1 end
+            if t.label == "ZEBRA LIMITED" then zebra[n] = true end
         end
-        table.sort(names, function(a, b) return counts[a] < counts[b] end)
-        for _, n in ipairs(names) do lines[#lines + 1] = n .. " x" .. counts[n] end
+        table.sort(sneakers, function(a, b)
+            if (zebra[a] == true) ~= (zebra[b] == true) then return zebra[a] == true end
+            return a < b
+        end)
+        table.sort(others, function(a, b) return counts[a] < counts[b] end)
+        lines[#lines + 1] = "== LIMITED SNEAKERS (" .. total .. ") =="
+        for _, n in ipairs(sneakers) do
+            lines[#lines + 1] = n .. " x" .. counts[n] .. (zebra[n] and "  <-- ZEBRA" or "")
+        end
+        if total == 0 then lines[#lines + 1] = "(tidak ada)" end
+        lines[#lines + 1] = "== TOOL LAIN =="
+        for _, n in ipairs(others) do lines[#lines + 1] = n .. " x" .. counts[n] end
         lines[#lines + 1] = "---"
         for i, t in ipairs(tools) do
             -- atribut ikut ditulis, nama asli item kadang disimpan di situ
@@ -506,7 +523,11 @@ local function scanTools(filter, title, onlyStation, radius)
     busy = false
 end
 
-toolsBtn.Activated:Connect(function() scanTools(function(d, hits) return isTool(d) or hits[d] ~= nil end, "Tools") end)
+toolsBtn.Activated:Connect(function() scanTools(function(d, hits)
+    if isTool(d) or hits[d] then return true end
+    -- sneaker yang bukan class Tool juga ikut (bagian di dalamnya tidak dihitung dua kali)
+    return (d:IsA("Model") or d:IsA("BasePart")) and isSneaker(d) and not isSneaker(d.Parent)
+end, "Tools") end)
 local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
 lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
 local nearBtn = make("TextButton", 8, 360, 304, 32, "SCAN SEKITAR (40 stud)")
