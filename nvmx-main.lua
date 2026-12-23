@@ -1,5 +1,4 @@
-
-local VERSION = "v1.2"
+local VERSION = "v1.3"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -21,8 +20,9 @@ end
 -- cocok lewat nama, atribut, value, atau teks prompt/label
 local function isKey(d)
     if match(d.Name) then return true end
-    for _, v in pairs(d:GetAttributes()) do
-        if type(v) == "string" and match(v) then return true end
+    for k, v in pairs(d:GetAttributes()) do
+        -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
+        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
     end
     if d:IsA("StringValue") then return match(d.Value) end
     if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
