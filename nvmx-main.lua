@@ -1,4 +1,4 @@
-local VERSION = "v2.1"
+local VERSION = "v2.2"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -100,6 +100,12 @@ local function loadArea()
 end
 
 local found, results = {}, {}
+local RED = Color3.fromRGB(255, 0, 0)
+
+-- bersihkan outline sisa dari script sebelumnya
+for _, d in ipairs(workspace:GetDescendants()) do
+    if d.Name == "KeyOutline" and d:IsA("Highlight") then d:Destroy() end
+end
 
 -- ===== UI =====
 local parent
@@ -190,14 +196,15 @@ end
 
 local function mark(d)
     local obj, label, patterns = target(d)
-    if not obj or found[obj] then return end
+    if not obj or found[obj] or label == "LIMITED EDITION" then return end
+    local zebra = label:find("ZEBRA", 1, true) ~= nil
     found[obj] = true
 
     local h = Instance.new("Highlight")
     h.Name = "KeyOutline"
-    h.FillColor = Color3.fromRGB(255, 0, 255)
-    h.FillTransparency = 0.2
-    h.OutlineColor = Color3.fromRGB(255, 255, 0)
+    h.FillColor = zebra and RED or Color3.fromRGB(255, 0, 255)
+    h.FillTransparency = zebra and 0.5 or 0.2
+    h.OutlineColor = zebra and RED or Color3.fromRGB(255, 255, 0)
     h.OutlineTransparency = 0
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     h.Adornee = obj
@@ -214,8 +221,8 @@ local function mark(d)
         tag.AlwaysOnTop = true
         local text = Instance.new("TextLabel")
         text.Size = UDim2.fromScale(1, 1)
-        text.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
-        text.TextColor3 = Color3.new(0, 0, 0)
+        text.BackgroundColor3 = zebra and RED or Color3.fromRGB(255, 255, 0)
+        text.TextColor3 = zebra and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
         text.Font = Enum.Font.SourceSansBold
         text.TextSize = 22
         text.Text = label
@@ -415,18 +422,20 @@ local function scanTools(filter, title, onlyStation, radius)
                 .. (#attrs > 0 and " | " .. table.concat(attrs, ", ") or "")
 
             -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
-            if t.label and i <= 30 then
+            local show = t.label and t.label ~= "LIMITED EDITION" and not found[t.inst]
+            local color = t.label and t.label:find("ZEBRA", 1, true) and RED or GREEN
+            if show and i <= 30 then
                 local h = Instance.new("Highlight")
                 h.Name = "ToolOutline"
                 h.Adornee = t.inst
                 h.FillTransparency = 1
-                h.OutlineColor = GREEN
+                h.OutlineColor = color
                 h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 h.Parent = folder
                 marks[#marks + 1] = h
             end
 
-            if not t.label or i > 80 then continue end
+            if not show or i > 80 then continue end
             local tag = Instance.new("BillboardGui")
             tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
             tag.Size = UDim2.fromOffset(150, 20)
@@ -435,7 +444,7 @@ local function scanTools(filter, title, onlyStation, radius)
             local text = Instance.new("TextLabel")
             text.Size = UDim2.fromScale(1, 1)
             text.BackgroundTransparency = 1
-            text.TextColor3 = GREEN
+            text.TextColor3 = color
             text.TextStrokeTransparency = 0
             text.TextSize = 14
             text.Text = i .. ". " .. (t.label and "[" .. t.label .. "] " or "") .. t.inst.Name
