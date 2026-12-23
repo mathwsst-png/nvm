@@ -1,4 +1,4 @@
-local VERSION = "v2.6"
+local VERSION = "v2.7"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -178,7 +178,7 @@ list.TextXAlignment = Enum.TextXAlignment.Left
 list.TextYAlignment = Enum.TextYAlignment.Top
 
 local function report()
-    if #results == 0 then return "[Scan] HeliKey / sepatu Zebra tidak spawn" end
+    if #results == 0 then return "[HeliKey] Belum ketemu" end
     table.sort(results, function(x, y)
         local rx, ry = RANK[x:match("^%[(.-)%]")], RANK[y:match("^%[(.-)%]")]
         if rx ~= ry then return rx < ry end
@@ -210,7 +210,7 @@ end
 
 local function mark(d)
     local obj, label, patterns = target(d)
-    if not obj or found[obj] then return end
+    if not obj or label ~= "KUNCI HELI" or found[obj] then return end
     local zebra = label:find("ZEBRA", 1, true) ~= nil
     found[obj] = true
 
