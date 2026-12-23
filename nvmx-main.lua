@@ -1,5 +1,4 @@
-
-local VERSION = "v1.4"
+local VERSION = "v1.5"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -64,7 +63,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 288)
+frame.Size = UDim2.fromOffset(320, 326)
 frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -282,7 +281,7 @@ end
 toolsBtn.Activated:Connect(scanTools)
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
-closeBtn.Activated:Connect(function()
+local function cleanup()
     conn:Disconnect()
     for obj in pairs(found) do
         local h = obj:FindFirstChild("KeyOutline")
@@ -290,6 +289,31 @@ closeBtn.Activated:Connect(function()
     end
     folder:Destroy()
     gui:Destroy()
+end
+closeBtn.Activated:Connect(cleanup)
+
+-- ===== update dari GitHub =====
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
+local updateBtn = make("TextButton", 8, 286, 304, 32, "UPDATE (" .. VERSION .. ")")
+
+local function number(v)
+    return tonumber((tostring(v):gsub("^v", ""))) or 0
+end
+
+updateBtn.Activated:Connect(function()
+    status.Text = "Cek update..."
+    local ok, err = pcall(function()
+        local source = game:HttpGet(URL .. "?t=" .. os.time())
+        local remote = source:match('VERSION%s*=%s*"([^"]+)"')
+        if number(remote) <= number(VERSION) then
+            status.Text = "GitHub: " .. tostring(remote) .. " | kamu: " .. VERSION .. " (tidak ada yang baru)"
+            return
+        end
+        local fn = assert(loadstring(source))
+        cleanup()
+        task.spawn(fn)
+    end)
+    if not ok then status.Text = "Update gagal: " .. tostring(err) end
 end)
 
 scan()
