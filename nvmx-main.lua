@@ -1,5 +1,7 @@
 -- Auto JobBoard
 -- Riwayat versi:
+--   v0.9.0 (24 Des 2026): kunci di Police Station ATAU dekat karakter ditahan sampai bergerak,
+--                          termasuk kunci baru yang muncul belakangan
 --   v0.8.0 (24 Des 2026): kalau kunci di Police Station bergerak/hilang: pulang ke lobby,
 --                          tunggu 5 detik, lalu Start the night lagi (perlu Ulang:ON)
 --   v0.7.0 (24 Des 2026): penanda kunci heli lebih mencolok (blok magenta, label kuning besar
@@ -15,7 +17,7 @@
 --   v0.3.0 (23 Des 2026): langkah 3 = klik "Start the night" (dicek sampai UI tertutup)
 --   v0.2.0 (23 Des 2026): langkah 2 = klik tab "Towns" di UI Job Board (+ opsional pilih kota)
 --   v0.1.0 (20 Des 2026): jalan otomatis ke JobBoard lalu tekan ProximityPrompt-nya
-local VERSION = "v0.8.0"
+local VERSION = "v0.9.0"
 local BUILD_DATE = "24 Des 2026"
 
 local CONFIG = {
@@ -23,6 +25,7 @@ local CONFIG = {
     TownName = "",             -- opsional: nama kota yang dipilih setelah tab Towns (mis. North Pole)
     ItemName = "HelicopterKeys", -- item yang discan di town
     AreaName = "Police",         -- area tempat item dianggap "ada" (model/folder PoliceStation)
+    NearRadius = 100,            -- kunci sedekat ini (stud) dari karakter juga ditahan
     AreaMargin = 12,             -- toleransi (stud) di sekitar kotak area
     ScanWait = 6,                -- detik menunggu setelah scan awal selesai sebelum memutuskan "tidak ada"
     AutoRetry = true,            -- kalau tidak ada: respawn ke lobby lalu ulangi
@@ -1279,13 +1282,26 @@ local function main()
         },
     }
 
-    -- tunggu sampai kunci di Police Station bergerak/hilang.
-    -- true = harus pulang, false = dihentikan atau kamu sendiri yang mengambil
+    local function isHeld(m)
+        return m.inside or m.dist <= CONFIG.NearRadius
+    end
+
+    local function hasHeldKey()
+        for _, m in pairs(marks) do
+            if isHeld(m) then return true end
+        end
+        return false
+    end
+
+    -- tahan selama masih ada kunci yang diam; kunci baru ikut ditahan.
+    -- true = semua kunci yang ditahan sudah bergerak/hilang (harus pulang)
     local function watchKeys()
-        local keys = {}
-        for inst, m in pairs(marks) do
-            local pos = m.inside and markPos(m)
-            if pos then keys[#keys + 1] = {inst = inst, pos = pos} end
+        local keys = {} -- daftar {inst, pos}
+        local function tracked(inst, pos)
+            for _, k in ipairs(keys) do
+                if k.inst == inst or (k.pos - pos).Magnitude <= 3 then return true end
+            end
+            return false
         end
         local function stillThere(k)
             if k.inst:IsDescendantOf(workspace) then
@@ -1293,25 +1309,47 @@ local function main()
                 if now and (now - k.pos).Magnitude <= 3 then return true end
             end
             -- game kadang memuat ulang kunci sebagai objek baru di tempat yang sama
-            for _, m in pairs(marks) do
+            for inst, m in pairs(marks) do
                 local now = markPos(m)
-                if now and (now - k.pos).Magnitude <= 3 then return true end
+                if now and (now - k.pos).Magnitude <= 3 then
+                    k.inst = inst
+                    return true
+                end
             end
             return false
         end
+        local function addNew()
+            for inst, m in pairs(marks) do
+                local pos = isHeld(m) and markPos(m)
+                if pos and not tracked(inst, pos) then
+                    keys[#keys + 1] = {inst = inst, pos = pos}
+                    log("Kunci ditahan (" .. math.floor(m.dist + 0.5) .. " stud), total " .. #keys)
+                end
+            end
+        end
         while running and alive do
-            for _, k in ipairs(keys) do
+            addNew()
+            for i = #keys, 1, -1 do
+                local k = keys[i]
                 if not stillThere(k) then
                     local me = myPos()
                     local mine = me and (me - k.pos).Magnitude <= 12
                     task.wait(1.5) -- pastikan bukan sekadar dimuat ulang
                     if not stillThere(k) then
-                        if not mine then return true end
-                        log("Kunci hilang saat kamu di dekatnya: dianggap kamu yang ambil")
-                        while running and alive do task.wait(0.5) end
-                        return false
+                        if mine then
+                            log("Kunci hilang saat kamu di dekatnya: dianggap kamu yang ambil")
+                            while running and alive do task.wait(0.5) end
+                            return false
+                        end
+                        table.remove(keys, i)
+                        log("Satu kunci bergerak/hilang, sisa " .. #keys)
                     end
                 end
+            end
+            if #keys == 0 then
+                task.wait(1.5) -- beri kesempatan kunci baru muncul
+                addNew()
+                if #keys == 0 then return running and alive end
             end
             task.wait(0.3)
         end
@@ -1333,7 +1371,7 @@ local function main()
                 local t0 = os.clock()
                 local outcome = "stopped"
                 while running and alive do
-                    if insideCount > 0 then
+                    if hasHeldKey() then
                         outcome = "found"
                         break
                     end
@@ -1350,7 +1388,7 @@ local function main()
 
                 if outcome == "found" then
                     scanOutcome = "found"
-                    log("KETEMU: Helicopter Keys di Police Station! Memantau kunci...")
+                    log("KETEMU: Helicopter Keys di dekatmu / Police Station! Ditahan...")
                     notify("Auto JobBoard " .. VERSION, "KETEMU! Helicopter Keys")
                     if watchKeys() and running and alive then
                         if retryOn then
@@ -1365,7 +1403,7 @@ local function main()
                     return true
                 elseif outcome == "none" then
                     scanOutcome = "none"
-                    log("Tidak ada Helicopter Keys di Police Station")
+                    log("Tidak ada Helicopter Keys di dekatmu / Police Station")
                     -- Ulang:OFF = scan dan outline tetap aktif sampai BERHENTI ditekan
                     while running and alive and not retryOn do task.wait(0.5) end
                     stopScan()
