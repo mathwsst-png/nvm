@@ -1,4 +1,4 @@
-local VERSION = "v2.7"
+local VERSION = "v2.8"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -264,18 +264,41 @@ local function mark(d)
         m = m.Parent
     end
     local line = "[" .. label .. "] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d, patterns) .. " | posisi: " .. tostring(obj:GetPivot().Position)
+    found[obj] = line
     results[#results + 1] = line
     list.Text = report()
     print(line)
 end
 
 local busy = false
+local scanned = false -- true setelah scan penuh pertama selesai
+
+-- scan ulang: cukup cek HeliKey yang sudah ditemukan, buang yang sudah hilang
+local function refresh()
+    results = {}
+    for obj, line in pairs(found) do
+        if obj:IsDescendantOf(workspace) then
+            results[#results + 1] = line
+        else
+            local h = obj:FindFirstChild("KeyOutline")
+            if h then h:Destroy() end
+            found[obj] = nil
+        end
+    end
+end
+
 local function scan()
     if busy then return end
     busy = true
     status.Text = "Memuat area..."
     local ok, err = pcall(function()
         loadArea()
+        if scanned then
+            refresh()
+            list.Text = report()
+            copy()
+            return
+        end
         local all = workspace:GetDescendants()
         for i, d in ipairs(all) do
             pcall(mark, d)
@@ -285,6 +308,7 @@ local function scan()
                 task.wait()
             end
         end
+        scanned = true
         list.Text = report()
         copy()
     end)
