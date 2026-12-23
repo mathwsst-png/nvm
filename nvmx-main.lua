@@ -1,4 +1,4 @@
-local VERSION = "v1.7"
+local VERSION = "v1.8"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -143,11 +143,43 @@ local function mark(d)
 
     local h = Instance.new("Highlight")
     h.Name = "KeyOutline"
-    h.FillTransparency = 1
-    h.OutlineColor = GREEN
+    h.FillColor = Color3.fromRGB(255, 0, 255)
+    h.FillTransparency = 0.2
+    h.OutlineColor = Color3.fromRGB(255, 255, 0)
+    h.OutlineTransparency = 0
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     h.Adornee = obj
     h.Parent = obj
+
+    -- label besar + jarak, terlihat tembus tembok
+    local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+    if part then
+        local tag = Instance.new("BillboardGui")
+        tag.Name = "KeyTag"
+        tag.Adornee = part
+        tag.Size = UDim2.fromOffset(190, 34)
+        tag.StudsOffsetWorldSpace = Vector3.new(0, 2, 0)
+        tag.AlwaysOnTop = true
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.fromScale(1, 1)
+        text.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+        text.TextColor3 = Color3.new(0, 0, 0)
+        text.Font = Enum.Font.SourceSansBold
+        text.TextSize = 22
+        text.Text = "KUNCI HELI"
+        text.Parent = tag
+        tag.Parent = h
+        task.spawn(function()
+            while tag.Parent and part.Parent do
+                local char = lp.Character
+                if char then
+                    local dist = (part.Position - char:GetPivot().Position).Magnitude
+                    text.Text = string.format("KUNCI HELI | %d stud", dist)
+                end
+                task.wait(0.3)
+            end
+        end)
+    end
 
     local owner = "item"
     local m = obj
