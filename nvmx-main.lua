@@ -1,4 +1,4 @@
-local VERSION = "v1.5"
+local VERSION = "v1.6"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -63,7 +63,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 326)
+frame.Size = UDim2.fromOffset(320, 364)
 frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -217,25 +217,65 @@ local function isTool(d)
     return n == "tool" or n == "tools"
 end
 
-local function scanTools()
+local function isLoot(d)
+    if d:IsA("Tool") then return true end
+    if not d:IsA("Model") or d:FindFirstChildOfClass("Humanoid") then return false end
+    if d:FindFirstAncestorOfClass("Model") and d:FindFirstAncestorOfClass("Model"):FindFirstChildOfClass("Humanoid") then
+        return false
+    end
+    local size = d:GetExtentsSize()
+    if math.max(size.X, size.Y, size.Z) > 8 then return false end
+    if d:FindFirstChildWhichIsA("ProximityPrompt", true) or d:FindFirstChildWhichIsA("ClickDetector", true)
+        or d:FindFirstChild("DragDetector", true) or next(d:GetAttributes()) then
+        return true
+    end
+    local p = d:FindFirstChildWhichIsA("BasePart", true)
+    return p ~= nil and not p.Anchored
+end
+
+local function scanTools(filter, title, onlyStation)
     if busy then return end
     busy = true
-    status.Text = "Scanning tools..."
+    status.Text = "Scanning " .. title .. "..."
     local ok, err = pcall(function()
         loadArea()
         clearTools()
         local char = lp.Character
         local me = char and char:GetPivot().Position
         local tools = {}
+        local boxCF, boxSize
+        if onlyStation then
+            local town = workspace:FindFirstChild("Town")
+            local station = town and town:FindFirstChild("PoliceStation")
+            assert(station, "PoliceStation belum ada")
+            boxCF, boxSize = station:GetBoundingBox()
+        end
+        local function inStation(pos)
+            if not boxCF then return true end
+            local r = boxCF:PointToObjectSpace(pos)
+            -- margin 10 stud, ke atas lebih longgar untuk atap
+            return math.abs(r.X) <= boxSize.X / 2 + 10 and math.abs(r.Z) <= boxSize.Z / 2 + 10
+                and math.abs(r.Y) <= boxSize.Y / 2 + 30
+        end
         for _, d in ipairs(workspace:GetDescendants()) do
-            if isTool(d) and not (char and d:IsDescendantOf(char)) then
+            if filter(d) and not (char and d:IsDescendantOf(char)) then
                 local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
-                tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0}
+                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0} end
             end
         end
         table.sort(tools, function(a, b) return a.dist < b.dist end)
 
-        local lines = {"[Tools] total: " .. #tools}
+        local lines = {"[" .. title .. "] total: " .. #tools}
+        -- ringkasan nama dulu supaya item yang jarang gampang terlihat
+        local counts, names = {}, {}
+        for _, t in ipairs(tools) do
+            local n = t.inst.Name
+            if not counts[n] then counts[n] = 0; names[#names + 1] = n end
+            counts[n] = counts[n] + 1
+        end
+        table.sort(names, function(a, b) return counts[a] < counts[b] end)
+        for _, n in ipairs(names) do lines[#lines + 1] = n .. " x" .. counts[n] end
+        lines[#lines + 1] = "---"
         for i, t in ipairs(tools) do
             lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
                 i, t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
@@ -252,6 +292,7 @@ local function scanTools()
                 marks[#marks + 1] = h
             end
 
+            if i > 80 then continue end
             local tag = Instance.new("BillboardGui")
             tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
             tag.Size = UDim2.fromOffset(150, 20)
@@ -272,13 +313,15 @@ local function scanTools()
         list.Text = out
         print(out)
         local copied = pcall(function() (setclipboard or toclipboard)(out) end)
-        status.Text = "Tools: " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
+        status.Text = title .. ": " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
     end)
     if not ok then status.Text = "Error: " .. tostring(err) end
     busy = false
 end
 
-toolsBtn.Activated:Connect(scanTools)
+toolsBtn.Activated:Connect(function() scanTools(isTool, "Tools") end)
+local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
+lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
 local function cleanup()
