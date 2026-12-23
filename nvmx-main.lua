@@ -1,6 +1,5 @@
-
-local VERSION = "v1.8"
--- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
+local VERSION = "v1.9"
+-- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
 local PATTERNS = {"helicopterkey", "helikey"}
@@ -10,25 +9,69 @@ local function norm(v)
     return (tostring(v):lower():gsub("[%s_%-%.]", ""))
 end
 
-local function match(v)
+local function match(v, patterns)
     local n = norm(v)
-    for _, p in ipairs(PATTERNS) do
+    for _, p in ipairs(patterns or PATTERNS) do
         if n:find(p, 1, true) then return true end
     end
     return false
 end
 
 -- cocok lewat nama, atribut, value, atau teks prompt/label
-local function isKey(d)
-    if match(d.Name) then return true end
+local function isKey(d, patterns)
+    if match(d.Name, patterns) then return true end
     for k, v in pairs(d:GetAttributes()) do
         -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
-        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
+        if k ~= "Keeps" and type(v) == "string" and match(v, patterns) then return true end
     end
-    if d:IsA("StringValue") then return match(d.Value) end
-    if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
-    if d:IsA("TextLabel") then return match(d.Text) end
+    if d:IsA("StringValue") then return match(d.Value, patterns) end
+    if d:IsA("ProximityPrompt") then return match(d.ObjectText, patterns) or match(d.ActionText, patterns) end
+    if d:IsA("TextLabel") then return match(d.Text, patterns) end
     return false
+end
+
+-- objek yang bisa di-outline: Tool induknya, kalau tidak ada Model/Part terdekat
+local function resolve(d)
+    local obj = d:IsA("Tool") and d or d:FindFirstAncestorWhichIsA("Tool")
+    if obj then return obj end
+    obj = d
+    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart")) do
+        obj = obj.Parent
+    end
+    if obj ~= workspace then return obj end
+end
+
+-- hasil: objek, label, pola yang cocok (nil kalau bukan target)
+local function target(d)
+    -- label buatan script sendiri jangan ikut terdeteksi
+    if d.Name == "KeyOutline" or d:FindFirstAncestor("KeyOutline") then return end
+    local key = isKey(d)
+    if not key and not isKey(d, {"zebra"}) then return end
+    local obj = resolve(d)
+    if not obj then return end
+    if key then return obj, "KUNCI HELI", PATTERNS end
+
+    -- zebra: hanya Tool atau benda kecil, bukan zebra cross / bangunan
+    if norm(d:GetFullName()):find("zebracross", 1, true) then return end
+    if not obj:IsA("Tool") then
+        local size = obj:IsA("BasePart") and obj.Size or obj:GetExtentsSize()
+        if math.max(size.X, size.Y, size.Z) > 8 then return end
+    end
+    local limited = isKey(obj, {"limited"})
+    for _, x in ipairs(obj:GetDescendants()) do
+        limited = limited or isKey(x, {"limited"})
+    end
+    return obj, limited and "ZEBRA LIMITED" or "ZEBRA?", {"zebra"}
+end
+
+-- label target untuk satu tool/objek, termasuk isi di dalamnya
+local function labelOf(inst)
+    local _, label = target(inst)
+    if label then return label end
+    for _, x in ipairs(inst:GetDescendants()) do
+        local obj, l = target(x)
+        if obj == inst then return l end
+    end
 end
 
 -- minta server mengirim map di sekitar Police Station (kalau StreamingEnabled)
@@ -84,7 +127,7 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys " .. VERSION)
+make("TextLabel", 8, 8, 270, 26, "Scan HeliKey + Zebra " .. VERSION)
 local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
 local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
 local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
@@ -108,7 +151,8 @@ list.TextXAlignment = Enum.TextXAlignment.Left
 list.TextYAlignment = Enum.TextYAlignment.Top
 
 local function report()
-    if #results == 0 then return "[HeliKey] Belum ketemu" end
+    if #results == 0 then return "[Scan] HeliKey / Zebra belum ketemu" end
+    table.sort(results) -- KUNCI HELI, lalu ZEBRA LIMITED, lalu ZEBRA?
     return table.concat(results, "\n")
 end
 
@@ -117,12 +161,12 @@ local function copy()
     status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
 end
 
-local function reason(d)
+local function reason(d, patterns)
     local why
-    if match(d.Name) then why = "nama"
+    if match(d.Name, patterns) then why = "nama"
     else
         for k, v in pairs(d:GetAttributes()) do
-            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
+            if type(v) == "string" and match(v, patterns) then why = "atribut " .. k .. "=" .. v end
         end
     end
     if not why then
@@ -134,12 +178,8 @@ local function reason(d)
 end
 
 local function mark(d)
-    -- cari objek 3D terdekat yang bisa diberi outline
-    local obj = d
-    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) do
-        obj = obj.Parent
-    end
-    if not obj or obj == workspace or found[obj] then return end
+    local obj, label, patterns = target(d)
+    if not obj or found[obj] then return end
     found[obj] = true
 
     local h = Instance.new("Highlight")
@@ -167,7 +207,7 @@ local function mark(d)
         text.TextColor3 = Color3.new(0, 0, 0)
         text.Font = Enum.Font.SourceSansBold
         text.TextSize = 22
-        text.Text = "KUNCI HELI"
+        text.Text = label
         text.Parent = tag
         tag.Parent = h
         task.spawn(function()
@@ -175,7 +215,7 @@ local function mark(d)
                 local char = lp.Character
                 if char then
                     local dist = (part.Position - char:GetPivot().Position).Magnitude
-                    text.Text = string.format("KUNCI HELI | %d stud", dist)
+                    text.Text = string.format("%s | %d stud", label, dist)
                 end
                 task.wait(0.3)
             end
@@ -191,7 +231,7 @@ local function mark(d)
         end
         m = m.Parent
     end
-    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
+    local line = "[" .. label .. "] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d, patterns)
     results[#results + 1] = line
     list.Text = report()
     print(line)
@@ -206,7 +246,7 @@ local function scan()
         loadArea()
         for _, d in ipairs(workspace:GetDescendants()) do
             pcall(function()
-                if isKey(d) then mark(d) end
+                mark(d)
             end)
         end
     end)
@@ -219,16 +259,17 @@ end
 local conn = workspace.DescendantAdded:Connect(function(d)
     task.wait(0.5)
     pcall(function()
-        if isKey(d) then
-            local before = #results
-            mark(d)
-            if #results > before then copy() end
+        local before = #results
+        mark(d)
+        if #results > before then
+            list.Text = report()
+            copy()
         end
     end)
 end)
 
--- ===== semua tool: daftar, outline, label posisi =====
-local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS")
+-- ===== daftar tool, outline, label posisi =====
+local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS (HeliKey + Zebra)")
 local marks = {}
 -- BillboardGui tidak tampil kalau ditaruh di dalam ScreenGui, jadi pakai folder sendiri
 local oldFolder = parent:FindFirstChild("HeliKeyMarks")
@@ -323,10 +364,14 @@ local function scanTools(filter, title, onlyStation, radius)
         for _, d in ipairs(radius and nearby(me, radius) or workspace:GetDescendants()) do
             if filter(d) and not (char and d:IsDescendantOf(char)) then
                 local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
-                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0} end
+                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, label = labelOf(d), dist = me and (pos - me).Magnitude or 0} end
             end
         end
-        table.sort(tools, function(a, b) return a.dist < b.dist end)
+        -- target selalu di atas, sisanya urut jarak
+        table.sort(tools, function(a, b)
+            if (a.label ~= nil) ~= (b.label ~= nil) then return a.label ~= nil end
+            return a.dist < b.dist
+        end)
 
         local lines = {"[" .. title .. "] total: " .. #tools}
         -- ringkasan nama dulu supaya item yang jarang gampang terlihat
@@ -341,7 +386,7 @@ local function scanTools(filter, title, onlyStation, radius)
         lines[#lines + 1] = "---"
         for i, t in ipairs(tools) do
             lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
-                i, t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
+                i, (t.label and "[" .. t.label .. "] " or "") .. t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
 
             -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
             if i <= 30 then
@@ -367,7 +412,7 @@ local function scanTools(filter, title, onlyStation, radius)
             text.TextColor3 = GREEN
             text.TextStrokeTransparency = 0
             text.TextSize = 14
-            text.Text = i .. ". " .. t.inst.Name
+            text.Text = i .. ". " .. (t.label and "[" .. t.label .. "] " or "") .. t.inst.Name
             text.Parent = tag
             marks[#marks + 1] = tag
         end
@@ -382,7 +427,7 @@ local function scanTools(filter, title, onlyStation, radius)
     busy = false
 end
 
-toolsBtn.Activated:Connect(function() scanTools(isTool, "Tools") end)
+toolsBtn.Activated:Connect(function() scanTools(function(d) return isTool(d) and labelOf(d) ~= nil end, "Tools target") end)
 local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
 lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
 local nearBtn = make("TextButton", 8, 360, 304, 32, "SCAN SEKITAR (40 stud)")
