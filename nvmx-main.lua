@@ -1,4 +1,4 @@
-local VERSION = "v2.3"
+local VERSION = "v2.5"
 -- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -45,31 +45,26 @@ end
 local function target(d)
     -- label buatan script sendiri jangan ikut terdeteksi
     if d.Name == "KeyOutline" or d:FindFirstAncestor("KeyOutline") then return end
-    local key = isKey(d)
-    local words = {"zebra", "limitededition"}
-    if not key and not isKey(d, words) then return end
+    if isKey(d) then
+        local obj = resolve(d)
+        if obj then return obj, "KUNCI HELI", PATTERNS end
+        return
+    end
+
+    -- zebra: hanya sepatunya sendiri, sama seperti HeliKey (tidak ada = tidak tampil)
+    if not isKey(d, {"zebra"}) then return end
     local obj = resolve(d)
     if not obj then return end
-    if key then return obj, "KUNCI HELI", PATTERNS end
-
-    -- hanya Tool atau benda kecil, bukan zebra cross / bangunan / papan toko
-    if norm(d:GetFullName()):find("zebracross", 1, true) then return end
-    if not obj:IsA("Tool") then
-        local size = obj:IsA("BasePart") and obj.Size or obj:GetExtentsSize()
-        if math.max(size.X, size.Y, size.Z) > 8 then return end
-    end
-    -- kedua kata bisa tersimpan di bagian yang berbeda, jadi cek objek + isinya
-    local zebra, limited = isKey(obj, {"zebra"}), isKey(obj, {"limitededition"})
+    local shoe = {"limitedsneaker", "limitededitionsneaker"}
+    local sneaker = isKey(obj, shoe) or (obj.Parent ~= workspace and isKey(obj.Parent, shoe))
     for _, x in ipairs(obj:GetDescendants()) do
-        zebra = zebra or isKey(x, {"zebra"})
-        limited = limited or isKey(x, {"limitededition"})
+        sneaker = sneaker or isKey(x, shoe)
     end
-    local label = zebra and (limited and "ZEBRA LIMITED" or "ZEBRA") or "LIMITED EDITION"
-    return obj, label, words
+    if sneaker then return obj, "ZEBRA LIMITED", {"zebra"} end
 end
 
 -- urutan tampil: makin kecil makin atas
-local RANK = {["KUNCI HELI"] = 1, ["ZEBRA LIMITED"] = 2, ["ZEBRA"] = 3, ["LIMITED EDITION"] = 4}
+local RANK = {["KUNCI HELI"] = 1, ["ZEBRA LIMITED"] = 2}
 
 -- label target untuk satu tool/objek, termasuk isi di dalamnya
 local function labelOf(inst)
@@ -172,7 +167,7 @@ list.TextXAlignment = Enum.TextXAlignment.Left
 list.TextYAlignment = Enum.TextYAlignment.Top
 
 local function report()
-    if #results == 0 then return "[Scan] HeliKey / Zebra / Limited Edition belum ketemu" end
+    if #results == 0 then return "[Scan] HeliKey / sepatu Zebra tidak spawn" end
     table.sort(results, function(x, y)
         local rx, ry = RANK[x:match("^%[(.-)%]")], RANK[y:match("^%[(.-)%]")]
         if rx ~= ry then return rx < ry end
@@ -204,7 +199,7 @@ end
 
 local function mark(d)
     local obj, label, patterns = target(d)
-    if not obj or found[obj] or label == "LIMITED EDITION" then return end
+    if not obj or found[obj] then return end
     local zebra = label:find("ZEBRA", 1, true) ~= nil
     found[obj] = true
 
@@ -436,7 +431,7 @@ local function scanTools(filter, title, onlyStation, radius)
                 .. (#attrs > 0 and " | " .. table.concat(attrs, ", ") or "")
 
             -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
-            local show = t.label and t.label ~= "LIMITED EDITION" and not found[t.inst]
+            local show = t.label ~= nil and not found[t.inst]
             local color = t.label and t.label:find("ZEBRA", 1, true) and RED or GREEN
             if show and i <= 30 then
                 local h = Instance.new("Highlight")
