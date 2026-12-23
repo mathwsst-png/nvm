@@ -1,4 +1,4 @@
-local VERSION = "v1.6"
+local VERSION = "v1.7"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -63,7 +63,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 364)
+frame.Size = UDim2.fromOffset(320, 400)
 frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -233,7 +233,36 @@ local function isLoot(d)
     return p ~= nil and not p.Anchored
 end
 
-local function scanTools(filter, title, onlyStation)
+-- semua objek kecil di sekitar karakter, tanpa syarat prompt/atribut/anchored
+local function nearby(center, radius)
+    local out, seen = {}, {}
+    local function small(size) return math.max(size.X, size.Y, size.Z) <= 8 end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and not d:IsA("Terrain") and (d.Position - center).Magnitude <= radius then
+            local obj, p = d, d.Parent
+            while not obj:IsA("Tool") and p and p ~= workspace do
+                if p:IsA("Tool") then
+                    obj = p
+                elseif p:IsA("Model") then
+                    if not small(p:GetExtentsSize()) then break end
+                    obj = p
+                end
+                p = p.Parent
+            end
+            local skip = seen[obj] or (obj:IsA("BasePart") and not small(obj.Size))
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl.Character and (obj == pl.Character or obj:IsDescendantOf(pl.Character)) then skip = true end
+            end
+            if not skip then
+                seen[obj] = true
+                out[#out + 1] = obj
+            end
+        end
+    end
+    return out
+end
+
+local function scanTools(filter, title, onlyStation, radius)
     if busy then return end
     busy = true
     status.Text = "Scanning " .. title .. "..."
@@ -257,7 +286,8 @@ local function scanTools(filter, title, onlyStation)
             return math.abs(r.X) <= boxSize.X / 2 + 10 and math.abs(r.Z) <= boxSize.Z / 2 + 10
                 and math.abs(r.Y) <= boxSize.Y / 2 + 30
         end
-        for _, d in ipairs(workspace:GetDescendants()) do
+        assert(not radius or me, "karakter belum ada")
+        for _, d in ipairs(radius and nearby(me, radius) or workspace:GetDescendants()) do
             if filter(d) and not (char and d:IsDescendantOf(char)) then
                 local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
                 if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0} end
@@ -322,6 +352,10 @@ end
 toolsBtn.Activated:Connect(function() scanTools(isTool, "Tools") end)
 local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
 lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
+local nearBtn = make("TextButton", 8, 360, 304, 32, "SCAN SEKITAR (40 stud)")
+nearBtn.Activated:Connect(function()
+    scanTools(function() return true end, "Sekitar", false, 40)
+end)
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
 local function cleanup()
