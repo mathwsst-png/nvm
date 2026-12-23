@@ -46,7 +46,72 @@ local function loadArea()
     end
 end
 
-local found = {}
+local found, results = {}, {}
+
+-- ===== UI =====
+local parent
+pcall(function() parent = gethui() end)
+parent = parent or lp:WaitForChild("PlayerGui")
+local old = parent:FindFirstChild("HeliKeyGui")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "HeliKeyGui"
+gui.ResetOnSpawn = false
+gui.Parent = parent
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(320, 250)
+frame.Position = UDim2.new(1, -330, 0, 60)
+frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+local function make(class, x, y, w, h, text)
+    local o = Instance.new(class)
+    o.Position = UDim2.fromOffset(x, y)
+    o.Size = UDim2.fromOffset(w, h)
+    o.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+    o.TextColor3 = Color3.new(1, 1, 1)
+    o.Font = Enum.Font.SourceSans
+    o.TextSize = 16
+    o.Text = text
+    o.Parent = frame
+    return o
+end
+
+make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys")
+local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
+local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
+local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
+local status = make("TextLabel", 8, 78, 304, 22, "Siap")
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Position = UDim2.fromOffset(8, 104)
+scroll.Size = UDim2.fromOffset(304, 138)
+scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+scroll.CanvasSize = UDim2.new()
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = frame
+
+local list = make("TextLabel", 0, 0, 290, 0, "")
+list.Parent = scroll
+list.AutomaticSize = Enum.AutomaticSize.Y
+list.BackgroundTransparency = 1
+list.TextWrapped = true
+list.TextXAlignment = Enum.TextXAlignment.Left
+list.TextYAlignment = Enum.TextYAlignment.Top
+
+local function report()
+    if #results == 0 then return "[HeliKey] Belum ketemu" end
+    return table.concat(results, "\n")
+end
+
+local function copy()
+    local ok = pcall(function() (setclipboard or toclipboard)(report()) end)
+    status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
+end
 
 local function mark(d)
     -- cari objek 3D terdekat yang bisa diberi outline
@@ -58,7 +123,7 @@ local function mark(d)
     found[obj] = true
 
     local h = Instance.new("Highlight")
-    h.Name = "HeliKeyMark"
+    h.Name = "KeyOutline"
     h.FillTransparency = 1
     h.OutlineColor = GREEN
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
@@ -74,31 +139,51 @@ local function mark(d)
         end
         m = m.Parent
     end
-    print("[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName())
+    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName()
+    results[#results + 1] = line
+    list.Text = report()
+    print(line)
 end
 
-loadArea()
-for _, d in ipairs(workspace:GetDescendants()) do
+local busy = false
+local function scan()
+    if busy then return end
+    busy = true
+    status.Text = "Scanning..."
     pcall(function()
-        if isKey(d) then mark(d) end
+        loadArea()
+        for _, d in ipairs(workspace:GetDescendants()) do
+            pcall(function()
+                if isKey(d) then mark(d) end
+            end)
+        end
     end)
+    list.Text = report()
+    copy()
+    busy = false
 end
 
--- yang ter-load belakangan ikut ditandai
-workspace.DescendantAdded:Connect(function(d)
+-- yang ter-load belakangan ikut ditandai dan disalin
+local conn = workspace.DescendantAdded:Connect(function(d)
     task.wait(0.5)
     pcall(function()
-        if isKey(d) then mark(d) end
+        if isKey(d) then
+            local before = #results
+            mark(d)
+            if #results > before then copy() end
+        end
     end)
 end)
 
-local count = 0
-for _ in pairs(found) do count = count + 1 end
-print("[HeliKey] Selesai, ketemu: " .. count)
-pcall(function()
-    game:GetService("StarterGui"):SetCore("SendNotification", {
-        Title = "Scan Helicopter Keys",
-        Text = count > 0 and ("Ketemu: " .. count) or "Belum ketemu",
-        Duration = 8,
-    })
+scanBtn.Activated:Connect(scan)
+copyBtn.Activated:Connect(copy)
+closeBtn.Activated:Connect(function()
+    conn:Disconnect()
+    for obj in pairs(found) do
+        local h = obj:FindFirstChild("KeyOutline")
+        if h then h:Destroy() end
+    end
+    gui:Destroy()
 end)
+
+scan()
