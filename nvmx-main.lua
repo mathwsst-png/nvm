@@ -1,4 +1,3 @@
-
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -114,6 +113,22 @@ local function copy()
     status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
 end
 
+local function reason(d)
+    local why
+    if match(d.Name) then why = "nama"
+    else
+        for k, v in pairs(d:GetAttributes()) do
+            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
+        end
+    end
+    if not why then
+        if d:IsA("StringValue") then why = "value=" .. d.Value
+        elseif d:IsA("ProximityPrompt") then why = "prompt=" .. d.ObjectText .. " " .. d.ActionText
+        elseif d:IsA("TextLabel") then why = "teks=" .. d.Text end
+    end
+    return d.ClassName .. " " .. d:GetFullName() .. " (" .. tostring(why) .. ")"
+end
+
 local function mark(d)
     -- cari objek 3D terdekat yang bisa diberi outline
     local obj = d
@@ -140,7 +155,7 @@ local function mark(d)
         end
         m = m.Parent
     end
-    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName()
+    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
     results[#results + 1] = line
     list.Text = report()
     print(line)
