@@ -1,1 +1,295 @@
 
+local VERSION = "v1.4"
+-- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
+local Players = game:GetService("Players")
+local lp = Players.LocalPlayer
+local PATTERNS = {"helicopterkey", "helikey"}
+local GREEN = Color3.fromRGB(0, 255, 0)
+
+local function norm(v)
+    return (tostring(v):lower():gsub("[%s_%-%.]", ""))
+end
+
+local function match(v)
+    local n = norm(v)
+    for _, p in ipairs(PATTERNS) do
+        if n:find(p, 1, true) then return true end
+    end
+    return false
+end
+
+-- cocok lewat nama, atribut, value, atau teks prompt/label
+local function isKey(d)
+    if match(d.Name) then return true end
+    for k, v in pairs(d:GetAttributes()) do
+        -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
+        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
+    end
+    if d:IsA("StringValue") then return match(d.Value) end
+    if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
+    if d:IsA("TextLabel") then return match(d.Text) end
+    return false
+end
+
+-- minta server mengirim map di sekitar Police Station (kalau StreamingEnabled)
+local function loadArea()
+    local town = workspace:FindFirstChild("Town")
+    local station = town and town:FindFirstChild("PoliceStation")
+    if not station then
+        warn("[HeliKey] Workspace.Town.PoliceStation belum ada")
+        return
+    end
+    local center = station:GetPivot().Position
+    for _, x in ipairs({0, -60, 60}) do
+        for _, z in ipairs({0, -60, 60}) do
+            pcall(function()
+                lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
+            end)
+        end
+    end
+end
+
+local found, results = {}, {}
+
+-- ===== UI =====
+local parent
+pcall(function() parent = gethui() end)
+parent = parent or lp:WaitForChild("PlayerGui")
+local old = parent:FindFirstChild("HeliKeyGui")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "HeliKeyGui"
+gui.ResetOnSpawn = false
+gui.Parent = parent
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(320, 288)
+frame.Position = UDim2.new(1, -330, 0, 60)
+frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+local function make(class, x, y, w, h, text)
+    local o = Instance.new(class)
+    o.Position = UDim2.fromOffset(x, y)
+    o.Size = UDim2.fromOffset(w, h)
+    o.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+    o.TextColor3 = Color3.new(1, 1, 1)
+    o.Font = Enum.Font.SourceSans
+    o.TextSize = 16
+    o.Text = text
+    o.Parent = frame
+    return o
+end
+
+make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys " .. VERSION)
+local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
+local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
+local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
+local status = make("TextLabel", 8, 78, 304, 22, "Siap")
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Position = UDim2.fromOffset(8, 104)
+scroll.Size = UDim2.fromOffset(304, 138)
+
+scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+scroll.CanvasSize = UDim2.new()
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = frame
+
+local list = make("TextLabel", 0, 0, 290, 0, "")
+list.Parent = scroll
+list.AutomaticSize = Enum.AutomaticSize.Y
+list.BackgroundTransparency = 1
+list.TextWrapped = true
+list.TextXAlignment = Enum.TextXAlignment.Left
+list.TextYAlignment = Enum.TextYAlignment.Top
+
+local function report()
+    if #results == 0 then return "[HeliKey] Belum ketemu" end
+    return table.concat(results, "\n")
+end
+
+local function copy()
+    local ok = pcall(function() (setclipboard or toclipboard)(report()) end)
+    status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
+end
+
+local function reason(d)
+    local why
+    if match(d.Name) then why = "nama"
+    else
+        for k, v in pairs(d:GetAttributes()) do
+            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
+        end
+    end
+    if not why then
+        if d:IsA("StringValue") then why = "value=" .. d.Value
+        elseif d:IsA("ProximityPrompt") then why = "prompt=" .. d.ObjectText .. " " .. d.ActionText
+        elseif d:IsA("TextLabel") then why = "teks=" .. d.Text end
+    end
+    return d.ClassName .. " " .. d:GetFullName() .. " (" .. tostring(why) .. ")"
+end
+
+local function mark(d)
+    -- cari objek 3D terdekat yang bisa diberi outline
+    local obj = d
+    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) do
+        obj = obj.Parent
+    end
+    if not obj or obj == workspace or found[obj] then return end
+    found[obj] = true
+
+    local h = Instance.new("Highlight")
+    h.Name = "KeyOutline"
+    h.FillTransparency = 1
+    h.OutlineColor = GREEN
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Adornee = obj
+    h.Parent = obj
+
+    local owner = "item"
+    local m = obj
+    while m and m ~= workspace do
+        if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
+            owner = Players:GetPlayerFromCharacter(m) and "dipegang player" or ("di NPC " .. m.Name)
+            break
+        end
+        m = m.Parent
+    end
+    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
+    results[#results + 1] = line
+    list.Text = report()
+    print(line)
+end
+
+local busy = false
+local function scan()
+    if busy then return end
+    busy = true
+    status.Text = "Scanning..."
+    pcall(function()
+        loadArea()
+        for _, d in ipairs(workspace:GetDescendants()) do
+            pcall(function()
+                if isKey(d) then mark(d) end
+            end)
+        end
+    end)
+    list.Text = report()
+    copy()
+    busy = false
+end
+
+-- yang ter-load belakangan ikut ditandai dan disalin
+local conn = workspace.DescendantAdded:Connect(function(d)
+    task.wait(0.5)
+    pcall(function()
+        if isKey(d) then
+            local before = #results
+            mark(d)
+            if #results > before then copy() end
+        end
+    end)
+end)
+
+-- ===== semua tool: daftar, outline, label posisi =====
+local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS")
+local marks = {}
+-- BillboardGui tidak tampil kalau ditaruh di dalam ScreenGui, jadi pakai folder sendiri
+local oldFolder = parent:FindFirstChild("HeliKeyMarks")
+if oldFolder then oldFolder:Destroy() end
+local folder = Instance.new("Folder")
+folder.Name = "HeliKeyMarks"
+folder.Parent = parent
+
+local function clearTools()
+    for _, o in ipairs(marks) do o:Destroy() end
+    marks = {}
+end
+
+local function isTool(d)
+    if d:IsA("Tool") then return true end
+    local par = d.Parent
+    if not par or not (d:IsA("Model") or d:IsA("BasePart")) then return false end
+    local n = norm(par.Name)
+    return n == "tool" or n == "tools"
+end
+
+local function scanTools()
+    if busy then return end
+    busy = true
+    status.Text = "Scanning tools..."
+    local ok, err = pcall(function()
+        loadArea()
+        clearTools()
+        local char = lp.Character
+        local me = char and char:GetPivot().Position
+        local tools = {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if isTool(d) and not (char and d:IsDescendantOf(char)) then
+                local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
+                tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0}
+            end
+        end
+        table.sort(tools, function(a, b) return a.dist < b.dist end)
+
+        local lines = {"[Tools] total: " .. #tools}
+        for i, t in ipairs(tools) do
+            lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
+                i, t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
+
+            -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
+            if i <= 30 then
+                local h = Instance.new("Highlight")
+                h.Name = "ToolOutline"
+                h.Adornee = t.inst
+                h.FillTransparency = 1
+                h.OutlineColor = GREEN
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Parent = folder
+                marks[#marks + 1] = h
+            end
+
+            local tag = Instance.new("BillboardGui")
+            tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
+            tag.Size = UDim2.fromOffset(150, 20)
+            tag.AlwaysOnTop = true
+            tag.Parent = folder
+            local text = Instance.new("TextLabel")
+            text.Size = UDim2.fromScale(1, 1)
+            text.BackgroundTransparency = 1
+            text.TextColor3 = GREEN
+            text.TextStrokeTransparency = 0
+            text.TextSize = 14
+            text.Text = i .. ". " .. t.inst.Name
+            text.Parent = tag
+            marks[#marks + 1] = tag
+        end
+
+        local out = table.concat(lines, "\n")
+        list.Text = out
+        print(out)
+        local copied = pcall(function() (setclipboard or toclipboard)(out) end)
+        status.Text = "Tools: " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
+    end)
+    if not ok then status.Text = "Error: " .. tostring(err) end
+    busy = false
+end
+
+toolsBtn.Activated:Connect(scanTools)
+scanBtn.Activated:Connect(scan)
+copyBtn.Activated:Connect(copy)
+closeBtn.Activated:Connect(function()
+    conn:Disconnect()
+    for obj in pairs(found) do
+        local h = obj:FindFirstChild("KeyOutline")
+        if h then h:Destroy() end
+    end
+    folder:Destroy()
+    gui:Destroy()
+end)
+
+scan()
