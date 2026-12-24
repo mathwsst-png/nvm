@@ -1,4 +1,4 @@
-local VERSION = "v2.2"
+local VERSION = "v2.3"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -541,18 +541,41 @@ local function held(obj)
 end
 
 local tries = {}
+-- kunci yang sudah ada saat AUTO TAKE dinyalakan (objek + lokasinya) diabaikan
+local oldKeys, oldSpots = {}, {}
 
-local function findKey()
+local function posOf(obj)
+    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
+end
+
+local function isKeyObject(d)
+    return (d:IsA("Model") or d:IsA("Tool") or d:IsA("BasePart")) and match(d.Name) and not held(d)
+end
+
+-- lokasi ikut dicek karena kunci lama yang di-load ulang terbaca sebagai objek baru
+local function atOldSpot(pos)
+    for _, old in ipairs(oldSpots) do
+        if (old - pos).Magnitude < 2 then return true end
+    end
+    return false
+end
+
+local function snapshot()
+    oldKeys, oldSpots = {}, {}
     for _, d in ipairs(workspace:GetDescendants()) do
-        if (d:IsA("Model") or d:IsA("Tool") or d:IsA("BasePart")) and match(d.Name)
-            and not held(d) and (tries[d] or 0) < 3 then
-            return d
+        if isKeyObject(d) then
+            oldKeys[d] = true
+            oldSpots[#oldSpots + 1] = posOf(d)
         end
     end
 end
 
-local function posOf(obj)
-    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
+local function findKey()
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if isKeyObject(d) and not oldKeys[d] and (tries[d] or 0) < 3 and not atOldSpot(posOf(d)) then
+            return d
+        end
+    end
 end
 
 -- bergantian dua cara input, karena sebagian executor cuma mempan salah satunya
@@ -623,6 +646,10 @@ takeBtn.Activated:Connect(function()
     if not running then return end
     tries = {}
     task.spawn(function()
+        takeBtn.Text = "AUTO TAKE: ON | mencatat kunci lama..."
+        loadArea()
+        snapshot()
+        if running then takeBtn.Text = "AUTO TAKE: ON | tunggu kunci baru" end
         while running and gui.Parent do
             local key = findKey()
             if key then
