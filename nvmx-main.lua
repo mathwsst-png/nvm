@@ -1,5 +1,5 @@
-local VERSION = "v2.9"
--- Scan khusus Helicopter Keys dan tool Zebra Limited Edition. Jalankan saat sudah di town.
+local VERSION = "v1.9"
+-- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
 local PATTERNS = {"helicopterkey", "helikey"}
@@ -9,82 +9,25 @@ local function norm(v)
     return (tostring(v):lower():gsub("[%s_%-%.]", ""))
 end
 
-local function match(v, patterns)
+local function match(v)
     local n = norm(v)
-    for _, p in ipairs(patterns or PATTERNS) do
+    for _, p in ipairs(PATTERNS) do
         if n:find(p, 1, true) then return true end
     end
     return false
 end
 
 -- cocok lewat nama, atribut, value, atau teks prompt/label
-local function isKey(d, patterns)
-    if match(d.Name, patterns) then return true end
+local function isKey(d)
+    if match(d.Name) then return true end
     for k, v in pairs(d:GetAttributes()) do
         -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
-        if k ~= "Keeps" and type(v) == "string" and match(v, patterns) then return true end
+        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
     end
-    if d:IsA("StringValue") then return match(d.Value, patterns) end
-    if d:IsA("ProximityPrompt") then return match(d.ObjectText, patterns) or match(d.ActionText, patterns) end
-    if d:IsA("TextLabel") then return match(d.Text, patterns) end
+    if d:IsA("StringValue") then return match(d.Value) end
+    if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
+    if d:IsA("TextLabel") then return match(d.Text) end
     return false
-end
-
--- objek yang bisa di-outline: Tool induknya, kalau tidak ada Model/Part terdekat
-local function resolve(d)
-    local obj = d:IsA("Tool") and d or d:FindFirstAncestorWhichIsA("Tool")
-    if obj then return obj end
-    obj = d
-    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart")) do
-        obj = obj.Parent
-    end
-    if obj ~= workspace then return obj end
-end
-
--- benda yang semua part-nya transparan dianggap belum spawn
-local function visible(o)
-    if o:IsA("BasePart") and o.Transparency < 0.95 then return true end
-    for _, x in ipairs(o:GetDescendants()) do
-        if x:IsA("BasePart") and x.Transparency < 0.95 then return true end
-    end
-    return false
-end
-
--- hasil: objek, label, pola yang cocok (nil kalau bukan target)
-local function target(d)
-    -- label buatan script sendiri jangan ikut terdeteksi
-    if d.Name == "KeyOutline" or d:FindFirstAncestor("KeyOutline") then return end
-    if isKey(d) then
-        local obj = resolve(d)
-        if obj then return obj, "KUNCI HELI", PATTERNS end
-        return
-    end
-
-    -- zebra: hanya sepatunya sendiri, sama seperti HeliKey (tidak ada = tidak tampil)
-    if not isKey(d, {"zebra"}) then return end
-    local obj = resolve(d)
-    if not obj then return end
-    local shoe = {"limitedsneaker", "limitededitionsneaker"}
-    local sneaker = isKey(obj, shoe) or (obj.Parent ~= workspace and isKey(obj.Parent, shoe))
-    for _, x in ipairs(obj:GetDescendants()) do
-        sneaker = sneaker or isKey(x, shoe)
-    end
-    -- part bernama zebra yang disembunyikan juga tidak dihitung
-    if d:IsA("BasePart") and match(d.Name, {"zebra"}) and not visible(d) then return end
-    if sneaker and visible(obj) then return obj, "ZEBRA LIMITED", {"zebra"} end
-end
-
--- urutan tampil: makin kecil makin atas
-local RANK = {["KUNCI HELI"] = 1, ["ZEBRA LIMITED"] = 2}
-
--- label target untuk satu tool/objek, termasuk isi di dalamnya
-local function labelOf(inst)
-    local _, label = target(inst)
-    if label then return label end
-    for _, x in ipairs(inst:GetDescendants()) do
-        local obj, l = target(x)
-        if obj == inst then return l end
-    end
 end
 
 -- minta server mengirim map di sekitar Police Station (kalau StreamingEnabled)
@@ -96,30 +39,16 @@ local function loadArea()
         return
     end
     local center = station:GetPivot().Position
-    -- diminta sekaligus, ditunggu paling lama 3 detik
-    local pending = 0
     for _, x in ipairs({0, -60, 60}) do
         for _, z in ipairs({0, -60, 60}) do
-            pending = pending + 1
-            task.spawn(function()
-                pcall(function()
-                    lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
-                end)
-                pending = pending - 1
+            pcall(function()
+                lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
             end)
         end
     end
-    local start = os.clock()
-    while pending > 0 and os.clock() - start < 3 do task.wait(0.1) end
 end
 
 local found, results = {}, {}
-local RED = Color3.fromRGB(255, 0, 0)
-
--- bersihkan outline sisa dari script sebelumnya
-for _, d in ipairs(workspace:GetDescendants()) do
-    if d.Name == "KeyOutline" and d:IsA("Highlight") then d:Destroy() end
-end
 
 -- ===== UI =====
 local parent
@@ -154,7 +83,7 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 270, 26, "Scan HeliKey + Zebra " .. VERSION)
+make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys " .. VERSION)
 local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
 local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
 local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
@@ -169,21 +98,111 @@ scroll.CanvasSize = UDim2.new()
 scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 scroll.Parent = frame
 
-local list = make("TextLabel", 0, 0, 290, 0, "")
-list.Parent = scroll
-list.AutomaticSize = Enum.AutomaticSize.Y
-list.BackgroundTransparency = 1
-list.TextWrapped = true
-list.TextXAlignment = Enum.TextXAlignment.Left
-list.TextYAlignment = Enum.TextYAlignment.Top
+local layout = Instance.new("UIListLayout")
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Padding = UDim.new(0, 2)
+layout.Parent = scroll
+
+-- ===== teleport =====
+status.Size = UDim2.fromOffset(200, 22)
+local backBtn = make("TextButton", 212, 77, 100, 24, "KEMBALI")
+local lastCF
+
+local function moveTo(cf)
+    local char = lp.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    -- kalau lagi duduk, berdiri dulu supaya kursi/kendaraan tidak ikut terbawa
+    if hum.SeatPart then
+        hum.Sit = false
+        local weld = hum.SeatPart and hum.SeatPart:FindFirstChild("SeatWeld")
+        if weld then weld:Destroy() end
+        task.wait(0.1)
+    end
+    pcall(function() lp:RequestStreamAroundAsync(cf.Position, 5) end)
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+    char:PivotTo(cf)
+    root.AssemblyLinearVelocity = Vector3.zero
+    return true
+end
+
+local function teleport(obj, savedPos, name)
+    local char = lp.Character
+    if not char then
+        status.Text = "Karakter belum ada"
+        return
+    end
+    -- pakai posisi terbaru (item/NPC bisa pindah), kalau hilang pakai posisi saat scan
+    local alive = obj and obj:IsDescendantOf(workspace)
+    local pos = savedPos
+    if alive then pos = obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position end
+    if not pos then
+        status.Text = "Posisi tidak diketahui"
+        return
+    end
+    local before = char:GetPivot()
+    if moveTo(CFrame.new(pos + Vector3.new(0, 3, 0))) then
+        lastCF = before
+        status.Text = (alive and "TP: " or "TP (posisi lama): ") .. name
+    else
+        status.Text = "Teleport gagal"
+    end
+end
+
+backBtn.Activated:Connect(function()
+    if not lastCF then
+        status.Text = "Belum pernah teleport"
+    elseif moveTo(lastCF) then
+        status.Text = "Kembali ke posisi awal"
+    end
+end)
+
+-- ===== daftar hasil yang bisa diklik =====
+local order = 0
+
+local function clearList()
+    order = 0
+    for _, o in ipairs(scroll:GetChildren()) do
+        if o:IsA("GuiObject") then o:Destroy() end
+    end
+    scroll.CanvasPosition = Vector2.zero
+end
+
+local function addRow(text, onClick)
+    order = order + 1
+    local row = make(onClick and "TextButton" or "TextLabel", 0, 0, 290, 26, text)
+    row.LayoutOrder = order
+    row.AutomaticSize = Enum.AutomaticSize.Y
+    row.TextWrapped = true
+    row.TextSize = 15
+    row.TextXAlignment = Enum.TextXAlignment.Left
+    if onClick then
+        row.Activated:Connect(onClick)
+    else
+        row.BackgroundTransparency = 1
+    end
+    row.Parent = scroll
+end
+
+local keys = {}
+
+local function showKeys()
+    clearList()
+    if #keys == 0 then
+        addRow("[HeliKey] Belum ketemu")
+        return
+    end
+    addRow("Klik baris untuk teleport (" .. #keys .. " kunci)")
+    for i, k in ipairs(keys) do
+        addRow("TP > " .. i .. ". " .. k.name .. " (" .. k.owner .. ")", function()
+            teleport(k.obj, k.pos, k.name)
+        end)
+    end
+end
 
 local function report()
     if #results == 0 then return "[HeliKey] Belum ketemu" end
-    table.sort(results, function(x, y)
-        local rx, ry = RANK[x:match("^%[(.-)%]")], RANK[y:match("^%[(.-)%]")]
-        if rx ~= ry then return rx < ry end
-        return x < y
-    end)
     return table.concat(results, "\n")
 end
 
@@ -192,12 +211,12 @@ local function copy()
     status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
 end
 
-local function reason(d, patterns)
+local function reason(d)
     local why
-    if match(d.Name, patterns) then why = "nama"
+    if match(d.Name) then why = "nama"
     else
         for k, v in pairs(d:GetAttributes()) do
-            if type(v) == "string" and match(v, patterns) then why = "atribut " .. k .. "=" .. v end
+            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
         end
     end
     if not why then
@@ -209,16 +228,19 @@ local function reason(d, patterns)
 end
 
 local function mark(d)
-    local obj, label, patterns = target(d)
-    if not obj or label ~= "KUNCI HELI" or found[obj] then return end
-    local zebra = label:find("ZEBRA", 1, true) ~= nil
+    -- cari objek 3D terdekat yang bisa diberi outline
+    local obj = d
+    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) do
+        obj = obj.Parent
+    end
+    if not obj or obj == workspace or found[obj] then return end
     found[obj] = true
 
     local h = Instance.new("Highlight")
     h.Name = "KeyOutline"
-    h.FillColor = zebra and RED or Color3.fromRGB(255, 0, 255)
-    h.FillTransparency = zebra and 0.5 or 0.2
-    h.OutlineColor = zebra and RED or Color3.fromRGB(255, 255, 0)
+    h.FillColor = Color3.fromRGB(255, 0, 255)
+    h.FillTransparency = 0.2
+    h.OutlineColor = Color3.fromRGB(255, 255, 0)
     h.OutlineTransparency = 0
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     h.Adornee = obj
@@ -235,11 +257,11 @@ local function mark(d)
         tag.AlwaysOnTop = true
         local text = Instance.new("TextLabel")
         text.Size = UDim2.fromScale(1, 1)
-        text.BackgroundColor3 = zebra and RED or Color3.fromRGB(255, 255, 0)
-        text.TextColor3 = zebra and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
+        text.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+        text.TextColor3 = Color3.new(0, 0, 0)
         text.Font = Enum.Font.SourceSansBold
         text.TextSize = 22
-        text.Text = label
+        text.Text = "KUNCI HELI"
         text.Parent = tag
         tag.Parent = h
         task.spawn(function()
@@ -247,7 +269,7 @@ local function mark(d)
                 local char = lp.Character
                 if char then
                     local dist = (part.Position - char:GetPivot().Position).Magnitude
-                    text.Text = string.format("%s | %d stud", label, dist)
+                    text.Text = string.format("KUNCI HELI | %d stud", dist)
                 end
                 task.wait(0.3)
             end
@@ -263,56 +285,31 @@ local function mark(d)
         end
         m = m.Parent
     end
-    local line = "[" .. label .. "] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d, patterns) .. " | posisi: " .. tostring(obj:GetPivot().Position)
-    found[obj] = line
+    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
     results[#results + 1] = line
-    list.Text = report()
+    local okPos, pos = pcall(function()
+        return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
+    end)
+    keys[#keys + 1] = {obj = obj, name = obj.Name, owner = owner, pos = okPos and pos or nil}
+    showKeys()
     print(line)
 end
 
 local busy = false
-local scanned = false -- true setelah scan penuh pertama selesai
-
--- scan ulang: cukup cek HeliKey yang sudah ditemukan, buang yang sudah hilang
-local function refresh()
-    results = {}
-    for obj, line in pairs(found) do
-        if obj:IsDescendantOf(workspace) then
-            results[#results + 1] = line
-        else
-            local h = obj:FindFirstChild("KeyOutline")
-            if h then h:Destroy() end
-            found[obj] = nil
-        end
-    end
-end
-
 local function scan()
     if busy then return end
     busy = true
-    status.Text = "Memuat area..."
-    local ok, err = pcall(function()
+    status.Text = "Scanning..."
+    pcall(function()
         loadArea()
-        if scanned then
-            refresh()
-            list.Text = report()
-            copy()
-            return
+        for _, d in ipairs(workspace:GetDescendants()) do
+            pcall(function()
+                if isKey(d) then mark(d) end
+            end)
         end
-        local all = workspace:GetDescendants()
-        for i, d in ipairs(all) do
-            pcall(mark, d)
-            -- jeda berkala supaya game tidak freeze
-            if i % 2000 == 0 then
-                status.Text = string.format("Scanning %d/%d", i, #all)
-                task.wait()
-            end
-        end
-        scanned = true
-        list.Text = report()
-        copy()
     end)
-    if not ok then status.Text = "Error: " .. tostring(err) end
+    showKeys()
+    copy()
     busy = false
 end
 
@@ -320,17 +317,16 @@ end
 local conn = workspace.DescendantAdded:Connect(function(d)
     task.wait(0.5)
     pcall(function()
-        local before = #results
-        mark(d)
-        if #results > before then
-            list.Text = report()
-            copy()
+        if isKey(d) then
+            local before = #results
+            mark(d)
+            if #results > before then copy() end
         end
     end)
 end)
 
--- ===== daftar tool, outline, label posisi =====
-local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN SEMUA TOOLS")
+-- ===== semua tool: daftar, outline, label posisi =====
+local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS")
 local marks = {}
 -- BillboardGui tidak tampil kalau ditaruh di dalam ScreenGui, jadi pakai folder sendiri
 local oldFolder = parent:FindFirstChild("HeliKeyMarks")
@@ -397,10 +393,6 @@ local function nearby(center, radius)
     return out
 end
 
-local function isSneaker(d)
-    return norm(d.Name):find("limitedsneaker", 1, true) ~= nil
-end
-
 local function scanTools(filter, title, onlyStation, radius)
     if busy then return end
     busy = true
@@ -426,77 +418,42 @@ local function scanTools(filter, title, onlyStation, radius)
                 and math.abs(r.Y) <= boxSize.Y / 2 + 30
         end
         assert(not radius or me, "karakter belum ada")
-        -- semua target di map, termasuk yang bukan class Tool
-        local hits = {}
-        for i, d in ipairs(workspace:GetDescendants()) do
-            pcall(function()
-                local obj, label = target(d)
-                if obj then hits[obj] = label end
-            end)
-            if i % 2000 == 0 then task.wait() end
-        end
         for _, d in ipairs(radius and nearby(me, radius) or workspace:GetDescendants()) do
-            if filter(d, hits) and not (char and d:IsDescendantOf(char)) then
+            if filter(d) and not (char and d:IsDescendantOf(char)) then
                 local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
-                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, label = hits[d] or labelOf(d), dist = me and (pos - me).Magnitude or 0} end
+                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0} end
             end
         end
-        -- target selalu di atas, sisanya urut jarak
-        table.sort(tools, function(a, b)
-            local ra, rb = RANK[a.label] or 9, RANK[b.label] or 9
-            if ra ~= rb then return ra < rb end
-            return a.dist < b.dist
-        end)
+        table.sort(tools, function(a, b) return a.dist < b.dist end)
 
         local lines = {"[" .. title .. "] total: " .. #tools}
-        -- ringkasan nama: Limited Sneakers dulu (Zebra paling atas), lalu tool lain
-        local counts, sneakers, others, zebra, total = {}, {}, {}, {}, 0
+        -- ringkasan nama dulu supaya item yang jarang gampang terlihat
+        local counts, names = {}, {}
         for _, t in ipairs(tools) do
             local n = t.inst.Name
-            local group = isSneaker(t.inst) and sneakers or others
-            if not counts[n] then counts[n] = 0; group[#group + 1] = n end
+            if not counts[n] then counts[n] = 0; names[#names + 1] = n end
             counts[n] = counts[n] + 1
-            if group == sneakers then total = total + 1 end
-            if t.label == "ZEBRA LIMITED" then zebra[n] = true end
         end
-        table.sort(sneakers, function(a, b)
-            if (zebra[a] == true) ~= (zebra[b] == true) then return zebra[a] == true end
-            return a < b
-        end)
-        table.sort(others, function(a, b) return counts[a] < counts[b] end)
-        lines[#lines + 1] = "== LIMITED SNEAKERS (" .. total .. ") =="
-        for _, n in ipairs(sneakers) do
-            lines[#lines + 1] = n .. " x" .. counts[n] .. (zebra[n] and "  <-- ZEBRA" or "")
-        end
-        if total == 0 then lines[#lines + 1] = "(tidak ada)" end
-        lines[#lines + 1] = "== TOOL LAIN =="
-        for _, n in ipairs(others) do lines[#lines + 1] = n .. " x" .. counts[n] end
+        table.sort(names, function(a, b) return counts[a] < counts[b] end)
+        for _, n in ipairs(names) do lines[#lines + 1] = n .. " x" .. counts[n] end
         lines[#lines + 1] = "---"
         for i, t in ipairs(tools) do
-            -- atribut ikut ditulis, nama asli item kadang disimpan di situ
-            local attrs = {}
-            for k, v in pairs(t.inst:GetAttributes()) do
-                attrs[#attrs + 1] = k .. "=" .. tostring(v)
-            end
             lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
-                i, (t.label and "[" .. t.label .. "] " or "") .. t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
-                .. (#attrs > 0 and " | " .. table.concat(attrs, ", ") or "")
+                i, t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
 
             -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
-            local show = t.label ~= nil and not found[t.inst]
-            local color = t.label and t.label:find("ZEBRA", 1, true) and RED or GREEN
-            if show and i <= 30 then
+            if i <= 30 then
                 local h = Instance.new("Highlight")
                 h.Name = "ToolOutline"
                 h.Adornee = t.inst
                 h.FillTransparency = 1
-                h.OutlineColor = color
+                h.OutlineColor = GREEN
                 h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 h.Parent = folder
                 marks[#marks + 1] = h
             end
 
-            if not show or i > 80 then continue end
+            if i > 80 then continue end
             local tag = Instance.new("BillboardGui")
             tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
             tag.Size = UDim2.fromOffset(150, 20)
@@ -505,17 +462,29 @@ local function scanTools(filter, title, onlyStation, radius)
             local text = Instance.new("TextLabel")
             text.Size = UDim2.fromScale(1, 1)
             text.BackgroundTransparency = 1
-            text.TextColor3 = color
+            text.TextColor3 = GREEN
             text.TextStrokeTransparency = 0
             text.TextSize = 14
-            text.Text = i .. ". " .. (t.label and "[" .. t.label .. "] " or "") .. t.inst.Name
+            text.Text = i .. ". " .. t.inst.Name
             text.Parent = tag
             marks[#marks + 1] = tag
         end
 
         local out = table.concat(lines, "\n")
-        list.Text = out
         print(out)
+
+        clearList()
+        addRow("[" .. title .. "] total: " .. #tools .. " | klik baris untuk teleport")
+        for i, t in ipairs(tools) do
+            if i > 150 then
+                addRow("... sisanya ada di clipboard")
+                break
+            end
+            local name = t.inst.Name
+            addRow(string.format("TP > %d. %s | %d stud", i, name, t.dist), function()
+                teleport(t.inst, t.pos, name)
+            end)
+        end
         local copied = pcall(function() (setclipboard or toclipboard)(out) end)
         status.Text = title .. ": " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
     end)
@@ -523,11 +492,7 @@ local function scanTools(filter, title, onlyStation, radius)
     busy = false
 end
 
-toolsBtn.Activated:Connect(function() scanTools(function(d, hits)
-    if isTool(d) or hits[d] then return true end
-    -- sneaker yang bukan class Tool juga ikut (bagian di dalamnya tidak dihitung dua kali)
-    return (d:IsA("Model") or d:IsA("BasePart")) and isSneaker(d) and not isSneaker(d.Parent)
-end, "Tools") end)
+toolsBtn.Activated:Connect(function() scanTools(isTool, "Tools") end)
 local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
 lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
 local nearBtn = make("TextButton", 8, 360, 304, 32, "SCAN SEKITAR (40 stud)")
