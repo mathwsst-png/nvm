@@ -1,5 +1,4 @@
-
-local VERSION = "v2.0"
+local VERSION = "v2.1"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -531,17 +530,20 @@ local function posOf(obj)
     return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
 end
 
-local function pressE()
-    local ok = pcall(function()
-        local vim = game:GetService("VirtualInputManager")
-        vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-        task.wait(0.15)
-        vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-    end)
-    if not ok and keypress then
+-- bergantian dua cara input, karena sebagian executor cuma mempan salah satunya
+local function pressE(i)
+    local useKeypress = keypress and keyrelease and i % 2 == 0
+    if useKeypress then
         keypress(0x45)
-        task.wait(0.15)
+        task.wait(0.08)
         keyrelease(0x45)
+    else
+        pcall(function()
+            local vim = game:GetService("VirtualInputManager")
+            vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+            task.wait(0.08)
+            vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+        end)
     end
 end
 
@@ -557,22 +559,33 @@ local function take(key)
     root.AssemblyLinearVelocity = Vector3.zero
     task.wait(0.6)
 
-    -- arahkan kamera + kursor ke kunci supaya game menampilkan "[E] Put it in your inventory"
+    -- kamera ditahan ke kunci tiap frame (game bisa menimpanya), lalu spam E
     local cam = workspace.CurrentCamera
     local oldType = cam.CameraType
-    cam.CameraType = Enum.CameraType.Scriptable
-    cam.CFrame = CFrame.lookAt(start + Vector3.new(0, 4, 3), start)
-    task.wait(0.2)
-    pcall(function()
-        local p = cam:WorldToViewportPoint(posOf(key))
-        game:GetService("VirtualInputManager"):SendMouseMoveEvent(p.X, p.Y, game)
+    local RunService = game:GetService("RunService")
+    local function taken()
+        return not key:IsDescendantOf(workspace) or key:IsDescendantOf(char) or held(key)
+    end
+    RunService:BindToRenderStep("HeliTakeCam", Enum.RenderPriority.Camera.Value + 1, function()
+        if taken() then return end
+        cam.CameraType = Enum.CameraType.Scriptable
+        cam.CFrame = CFrame.lookAt(start + Vector3.new(0, 4, 3), posOf(key))
     end)
     task.wait(0.3)
-    pressE()
-    task.wait(0.8)
+    pcall(function()
+        local v = cam:WorldToViewportPoint(posOf(key))
+        game:GetService("VirtualInputManager"):SendMouseMoveEvent(v.X, v.Y, game)
+    end)
+    local i, deadline = 0, os.clock() + 5
+    while not taken() and os.clock() < deadline and gui.Parent do
+        i = i + 1
+        pcall(pressE, i)
+        task.wait(0.12)
+    end
+    RunService:UnbindFromRenderStep("HeliTakeCam")
     cam.CameraType = oldType
 
-    local got = not key:IsDescendantOf(workspace) or key:IsDescendantOf(char)
+    local got = taken()
     takeBtn.Text = got and "AUTO TAKE: ON | terambil" or "AUTO TAKE: ON | gagal (" .. tries[key] .. "/3)"
     if char.Parent then char:PivotTo(back) end
 end
@@ -590,6 +603,7 @@ takeBtn.Activated:Connect(function()
                 local ok, err = pcall(take, key)
                 if not ok then
                     warn("[AutoTake] " .. tostring(err))
+                    game:GetService("RunService"):UnbindFromRenderStep("HeliTakeCam")
                     workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
                 end
             end
