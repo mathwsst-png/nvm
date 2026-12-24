@@ -1,4 +1,4 @@
-local VERSION = "v2.1"
+local VERSION = "v2.2"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -127,6 +127,31 @@ local function moveTo(cf)
     return true
 end
 
+-- jarak mendatar dari objek (stud), ubah kalau terlalu dekat/jauh
+local SIDE = 4
+
+-- titik di samping objek: utamakan sisi arah kamu datang, hindari sisi yang terhalang tembok
+local function spotNear(pos, obj)
+    local char = lp.Character
+    local diff = char:GetPivot().Position - pos
+    local base = Vector3.new(diff.X, 0, diff.Z)
+    base = base.Magnitude > 1 and base.Unit or Vector3.new(0, 0, 1)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char, obj}
+    params.RespectCanCollide = true
+    local dir = base
+    for _, angle in ipairs({0, 90, -90, 180}) do
+        local try = CFrame.Angles(0, math.rad(angle), 0) * base
+        if not workspace:Raycast(pos + Vector3.new(0, 2, 0), try * (SIDE + 1), params) then
+            dir = try
+            break
+        end
+    end
+    local at = pos + dir * SIDE + Vector3.new(0, 3, 0)
+    return CFrame.lookAt(at, Vector3.new(pos.X, at.Y, pos.Z))
+end
+
 local function teleport(obj, savedPos, name)
     local char = lp.Character
     if not char then
@@ -142,7 +167,7 @@ local function teleport(obj, savedPos, name)
         return
     end
     local before = char:GetPivot()
-    if moveTo(CFrame.new(pos + Vector3.new(0, 3, 0))) then
+    if moveTo(spotNear(pos, obj)) then
         lastCF = before
         status.Text = (alive and "TP: " or "TP (posisi lama): ") .. name
     else
@@ -555,7 +580,8 @@ local function take(key)
 
     local back = char:GetPivot()
     local start = posOf(key)
-    char:PivotTo(CFrame.new(start + Vector3.new(0, 3, 3)))
+    local spot = spotNear(start, key)
+    char:PivotTo(spot)
     root.AssemblyLinearVelocity = Vector3.zero
     task.wait(0.6)
 
@@ -569,7 +595,7 @@ local function take(key)
     RunService:BindToRenderStep("HeliTakeCam", Enum.RenderPriority.Camera.Value + 1, function()
         if taken() then return end
         cam.CameraType = Enum.CameraType.Scriptable
-        cam.CFrame = CFrame.lookAt(start + Vector3.new(0, 4, 3), posOf(key))
+        cam.CFrame = CFrame.lookAt(Vector3.new(spot.X, start.Y + 4, spot.Z), posOf(key))
     end)
     task.wait(0.3)
     pcall(function()
