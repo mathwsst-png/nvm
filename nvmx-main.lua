@@ -1,4 +1,4 @@
-local VERSION = "v2.7"
+local VERSION = "v2.8"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -228,8 +228,8 @@ local function showKeys()
     end
     addRow("Klik baris untuk teleport (" .. #keys .. " kunci)")
     for i, k in ipairs(keys) do
-        addRow("TP > " .. i .. ". " .. k.name .. " (" .. k.owner .. ")", function()
-            teleport(k.obj, k.pos, k.name)
+        addRow("TP > KUNCI " .. i .. " (" .. k.owner .. ")", function()
+            teleport(k.obj, k.pos, "KUNCI " .. i)
         end)
     end
 end
@@ -268,6 +268,7 @@ local function mark(d)
     end
     if not obj or obj == workspace or found[obj] then return end
     found[obj] = true
+    local id = #results + 1 -- sama dengan nomor di daftar
 
     local h = Instance.new("Highlight")
     h.Name = "KeyOutline"
@@ -294,7 +295,7 @@ local function mark(d)
         text.TextColor3 = Color3.new(0, 0, 0)
         text.Font = Enum.Font.SourceSansBold
         text.TextSize = 22
-        text.Text = "KUNCI HELI"
+        text.Text = "KUNCI " .. id
         text.Parent = tag
         tag.Parent = h
         task.spawn(function()
@@ -302,7 +303,7 @@ local function mark(d)
                 local char = lp.Character
                 if char then
                     local dist = (part.Position - char:GetPivot().Position).Magnitude
-                    text.Text = string.format("KUNCI HELI | %d stud", dist)
+                    text.Text = string.format("KUNCI %d | %d stud", id, dist)
                 end
                 task.wait(0.3)
             end
