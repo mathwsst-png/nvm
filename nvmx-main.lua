@@ -1,4 +1,4 @@
-local VERSION = "v2.4"
+local VERSION = "v2.5"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -603,6 +603,8 @@ local function pressE(i)
     end
 end
 
+local running = false
+
 local function take(key)
     local char = lp.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -621,7 +623,17 @@ local function take(key)
     local oldType = cam.CameraType
     local RunService = game:GetService("RunService")
     local function taken()
-        return not key:IsDescendantOf(workspace) or key:IsDescendantOf(char) or held(key)
+        if key:IsDescendantOf(char) or held(key) then return true end
+        if key:IsDescendantOf(workspace) then return false end
+        -- objek hilang: bisa saja cuma di-load ulang, cari kunci di lokasi yang sama
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if isKeyObject(d) and (posOf(d) - start).Magnitude < 2 then
+                key = d
+                tries[d] = 3
+                return false
+            end
+        end
+        return true
     end
     RunService:BindToRenderStep("HeliTakeCam", Enum.RenderPriority.Camera.Value + 1, function()
         if taken() then return end
@@ -633,8 +645,8 @@ local function take(key)
         local v = cam:WorldToViewportPoint(posOf(key))
         game:GetService("VirtualInputManager"):SendMouseMoveEvent(v.X, v.Y, game)
     end)
-    local i, deadline = 0, os.clock() + 5
-    while not taken() and os.clock() < deadline and gui.Parent do
+    local i, deadline = 0, os.clock() + 15
+    while running and not taken() and os.clock() < deadline and gui.Parent do
         i = i + 1
         pcall(pressE, i)
         task.wait(0.12)
@@ -643,11 +655,18 @@ local function take(key)
     cam.CameraType = oldType
 
     local got = taken()
-    takeBtn.Text = got and "AUTO TAKE: ON | terambil" or "AUTO TAKE: ON | gagal (" .. tries[key] .. "/3)"
-    if char.Parent then char:PivotTo(back) end
+    lastCF = back -- tombol KEMBALI tetap bisa dipakai
+    if got then
+        takeBtn.Text = "AUTO TAKE: ON | terambil"
+        task.wait(2)
+        if char.Parent then char:PivotTo(back) end
+    else
+        -- gagal: tetap di sini supaya bisa ambil manual, jangan dicoba ulang
+        tries[key] = 3
+        takeBtn.Text = "AUTO TAKE: ON | gagal, ambil manual"
+    end
 end
 
-local running = false
 takeBtn.Activated:Connect(function()
     running = not running
     takeBtn.Text = running and "AUTO TAKE: ON" or "AUTO TAKE: OFF"
