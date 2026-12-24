@@ -1,4 +1,4 @@
-local VERSION = "v2.8"
+local VERSION = "v1.8"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -98,141 +98,13 @@ scroll.CanvasSize = UDim2.new()
 scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 scroll.Parent = frame
 
-local layout = Instance.new("UIListLayout")
-layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Padding = UDim.new(0, 2)
-layout.Parent = scroll
-
--- ===== teleport =====
-status.Size = UDim2.fromOffset(200, 22)
-local backBtn = make("TextButton", 212, 77, 100, 24, "KEMBALI")
-local lastCF
-
-local function moveTo(cf)
-    local char = lp.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum or hum.Health <= 0 then return false end
-    -- kalau lagi duduk, berdiri dulu supaya kursi/kendaraan tidak ikut terbawa
-    if hum.SeatPart then
-        hum.Sit = false
-        local weld = hum.SeatPart and hum.SeatPart:FindFirstChild("SeatWeld")
-        if weld then weld:Destroy() end
-        task.wait(0.1)
-    end
-    pcall(function() lp:RequestStreamAroundAsync(cf.Position, 5) end)
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if not root then return false end
-    char:PivotTo(cf)
-    root.AssemblyLinearVelocity = Vector3.zero
-    return true
-end
-
--- jarak mendatar dari objek (stud), ubah kalau terlalu dekat/jauh
-local SIDE = 4
-
--- titik berdiri di LANTAI dekat objek, walau objeknya ada di atas lemari/locker
-local function spotNear(pos, obj)
-    local char = lp.Character
-    local diff = char:GetPivot().Position - pos
-    local base = Vector3.new(diff.X, 0, diff.Z)
-    base = base.Magnitude > 1 and base.Unit or Vector3.new(0, 0, 1)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {char, obj}
-    params.RespectCanCollide = true
-
-    local bestY, bestXZ
-    for _, dist in ipairs({SIDE, SIDE + 2, SIDE - 1.5}) do
-        for _, angle in ipairs({0, 45, -45, 90, -90, 135, -135, 180}) do
-            local offset = CFrame.Angles(0, math.rad(angle), 0) * base * dist
-            local from = pos + Vector3.new(0, 1.5, 0)
-            -- lewati sisi yang terhalang tembok
-            if not workspace:Raycast(from, offset, params) then
-                local floor = workspace:Raycast(from + offset, Vector3.new(0, -20, 0), params)
-                -- pilih permukaan paling rendah = lantai, bukan atas perabot
-                if floor and (not bestY or floor.Position.Y < bestY - 0.5) then
-                    bestY, bestXZ = floor.Position.Y, pos + offset
-                end
-            end
-        end
-    end
-    local at = bestY and Vector3.new(bestXZ.X, bestY + 3, bestXZ.Z) or (pos + base * SIDE)
-    return CFrame.lookAt(at, Vector3.new(pos.X, at.Y, pos.Z))
-end
-
-local function teleport(obj, savedPos, name)
-    local char = lp.Character
-    if not char then
-        status.Text = "Karakter belum ada"
-        return
-    end
-    -- pakai posisi terbaru (item/NPC bisa pindah), kalau hilang pakai posisi saat scan
-    local alive = obj and obj:IsDescendantOf(workspace)
-    local pos = savedPos
-    if alive then pos = obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position end
-    if not pos then
-        status.Text = "Posisi tidak diketahui"
-        return
-    end
-    local before = char:GetPivot()
-    if moveTo(spotNear(pos, obj)) then
-        lastCF = before
-        status.Text = (alive and "TP: " or "TP (posisi lama): ") .. name
-    else
-        status.Text = "Teleport gagal"
-    end
-end
-
-backBtn.Activated:Connect(function()
-    if not lastCF then
-        status.Text = "Belum pernah teleport"
-    elseif moveTo(lastCF) then
-        status.Text = "Kembali ke posisi awal"
-    end
-end)
-
--- ===== daftar hasil yang bisa diklik =====
-local order = 0
-
-local function clearList()
-    order = 0
-    for _, o in ipairs(scroll:GetChildren()) do
-        if o:IsA("GuiObject") then o:Destroy() end
-    end
-    scroll.CanvasPosition = Vector2.zero
-end
-
-local function addRow(text, onClick)
-    order = order + 1
-    local row = make(onClick and "TextButton" or "TextLabel", 0, 0, 290, 26, text)
-    row.LayoutOrder = order
-    row.AutomaticSize = Enum.AutomaticSize.Y
-    row.TextWrapped = true
-    row.TextSize = 15
-    row.TextXAlignment = Enum.TextXAlignment.Left
-    if onClick then
-        row.Activated:Connect(onClick)
-    else
-        row.BackgroundTransparency = 1
-    end
-    row.Parent = scroll
-end
-
-local keys = {}
-
-local function showKeys()
-    clearList()
-    if #keys == 0 then
-        addRow("[HeliKey] Belum ketemu")
-        return
-    end
-    addRow("Klik baris untuk teleport (" .. #keys .. " kunci)")
-    for i, k in ipairs(keys) do
-        addRow("TP > KUNCI " .. i .. " (" .. k.owner .. ")", function()
-            teleport(k.obj, k.pos, "KUNCI " .. i)
-        end)
-    end
-end
+local list = make("TextLabel", 0, 0, 290, 0, "")
+list.Parent = scroll
+list.AutomaticSize = Enum.AutomaticSize.Y
+list.BackgroundTransparency = 1
+list.TextWrapped = true
+list.TextXAlignment = Enum.TextXAlignment.Left
+list.TextYAlignment = Enum.TextYAlignment.Top
 
 local function report()
     if #results == 0 then return "[HeliKey] Belum ketemu" end
@@ -268,7 +140,6 @@ local function mark(d)
     end
     if not obj or obj == workspace or found[obj] then return end
     found[obj] = true
-    local id = #results + 1 -- sama dengan nomor di daftar
 
     local h = Instance.new("Highlight")
     h.Name = "KeyOutline"
@@ -295,7 +166,7 @@ local function mark(d)
         text.TextColor3 = Color3.new(0, 0, 0)
         text.Font = Enum.Font.SourceSansBold
         text.TextSize = 22
-        text.Text = "KUNCI " .. id
+        text.Text = "KUNCI HELI"
         text.Parent = tag
         tag.Parent = h
         task.spawn(function()
@@ -303,7 +174,7 @@ local function mark(d)
                 local char = lp.Character
                 if char then
                     local dist = (part.Position - char:GetPivot().Position).Magnitude
-                    text.Text = string.format("KUNCI %d | %d stud", id, dist)
+                    text.Text = string.format("KUNCI HELI | %d stud", dist)
                 end
                 task.wait(0.3)
             end
@@ -321,11 +192,7 @@ local function mark(d)
     end
     local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
     results[#results + 1] = line
-    local okPos, pos = pcall(function()
-        return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
-    end)
-    keys[#keys + 1] = {obj = obj, name = obj.Name, owner = owner, pos = okPos and pos or nil}
-    showKeys()
+    list.Text = report()
     print(line)
 end
 
@@ -342,7 +209,7 @@ local function scan()
             end)
         end
     end)
-    showKeys()
+    list.Text = report()
     copy()
     busy = false
 end
@@ -505,20 +372,8 @@ local function scanTools(filter, title, onlyStation, radius)
         end
 
         local out = table.concat(lines, "\n")
+        list.Text = out
         print(out)
-
-        clearList()
-        addRow("[" .. title .. "] total: " .. #tools .. " | klik baris untuk teleport")
-        for i, t in ipairs(tools) do
-            if i > 150 then
-                addRow("... sisanya ada di clipboard")
-                break
-            end
-            local name = t.inst.Name
-            addRow(string.format("TP > %d. %s | %d stud", i, name, t.dist), function()
-                teleport(t.inst, t.pos, name)
-            end)
-        end
         local copied = pcall(function() (setclipboard or toclipboard)(out) end)
         status.Text = title .. ": " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
     end)
@@ -535,189 +390,6 @@ nearBtn.Activated:Connect(function()
 end)
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
--- ===== auto take =====
-frame.Size = UDim2.fromOffset(320, 436)
-local takeBtn = make("TextButton", 8, 396, 304, 32, "AUTO TAKE: OFF")
-
--- abaikan yang sedang dipegang player/NPC
-local function held(obj)
-    local m = obj.Parent
-    while m and m ~= workspace do
-        if m:FindFirstChildOfClass("Humanoid") then return true end
-        m = m.Parent
-    end
-    return false
-end
-
-local tries = {}
--- kunci yang sudah ada saat AUTO TAKE dinyalakan (objek + lokasinya) diabaikan
-local oldKeys, oldSpots = {}, {}
-
-local function posOf(obj)
-    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
-end
-
-local function isKeyObject(d)
-    return (d:IsA("Model") or d:IsA("Tool") or d:IsA("BasePart")) and match(d.Name) and not held(d)
-end
-
--- lokasi ikut dicek karena kunci lama yang di-load ulang terbaca sebagai objek baru
-local function atOldSpot(pos)
-    for _, old in ipairs(oldSpots) do
-        if (old - pos).Magnitude < 2 then return true end
-    end
-    return false
-end
-
-local function snapshot()
-    oldKeys, oldSpots = {}, {}
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if isKeyObject(d) then
-            oldKeys[d] = true
-            oldSpots[#oldSpots + 1] = posOf(d)
-        end
-    end
-end
-
-local function findKey()
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if isKeyObject(d) and not oldKeys[d] and (tries[d] or 0) < 3 and not atOldSpot(posOf(d)) then
-            return d
-        end
-    end
-end
-
--- tahan / lepas E. Bergantian dua cara input, sebagian executor cuma mempan salah satunya
-local function setE(down, i)
-    if keypress and keyrelease and i % 2 == 0 then
-        if down then keypress(0x45) else keyrelease(0x45) end
-    else
-        pcall(function()
-            game:GetService("VirtualInputManager"):SendKeyEvent(down, Enum.KeyCode.E, false, game)
-        end)
-    end
-end
-
-local running = false
-
-local function take(key)
-    local char = lp.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-    tries[key] = (tries[key] or 0) + 1
-
-    local back = char:GetPivot()
-    local start = posOf(key)
-    local spot = spotNear(start, key)
-    char:PivotTo(spot)
-    root.AssemblyLinearVelocity = Vector3.zero
-    task.wait(0.6)
-
-    -- kamera ditahan ke kunci tiap frame (game bisa menimpanya), lalu spam E
-    local cam = workspace.CurrentCamera
-    local oldType = cam.CameraType
-    local RunService = game:GetService("RunService")
-    local startParent = key.Parent
-    local function hidden(obj)
-        local parts = obj:GetDescendants()
-        parts[#parts + 1] = obj
-        local any = false
-        for _, d in ipairs(parts) do
-            if d:IsA("BasePart") then
-                any = true
-                if d.Transparency < 1 then return false end
-            end
-        end
-        return any
-    end
-    local visibleAtStart = not hidden(key)
-    local function taken()
-        if key:IsDescendantOf(char) or held(key) then return true end
-        if key:IsDescendantOf(workspace) then
-            -- sebagian game tidak menghapus kuncinya, cuma dipindah atau disembunyikan
-            return key.Parent ~= startParent or (posOf(key) - start).Magnitude > 3
-                or (visibleAtStart and hidden(key))
-        end
-        -- objek hilang: bisa saja cuma di-load ulang, cari kunci di lokasi yang sama
-        for _, d in ipairs(workspace:GetDescendants()) do
-            if isKeyObject(d) and (posOf(d) - start).Magnitude < 2 then
-                key = d
-                tries[d] = 3
-                return false
-            end
-        end
-        return true
-    end
-    RunService:BindToRenderStep("HeliTakeCam", Enum.RenderPriority.Camera.Value + 1, function()
-        if taken() then return end
-        cam.CameraType = Enum.CameraType.Scriptable
-        cam.CFrame = CFrame.lookAt(Vector3.new(spot.X, start.Y + 2, spot.Z), posOf(key))
-    end)
-    task.wait(0.3)
-    pcall(function()
-        local v = cam:WorldToViewportPoint(posOf(key))
-        game:GetService("VirtualInputManager"):SendMouseMoveEvent(v.X, v.Y, game)
-    end)
-    local i, deadline = 0, os.clock() + 15
-    local function active()
-        return running and gui.Parent and os.clock() < deadline and not taken()
-    end
-    while active() do
-        i = i + 1
-        -- kalau kuncinya punya ProximityPrompt, tahan prompt-nya langsung juga
-        local prompt = key:FindFirstChildWhichIsA("ProximityPrompt", true)
-        local hold = math.max(prompt and prompt.HoldDuration or 0, 2.5) + 0.3
-        if prompt and prompt.KeyboardKeyCode == Enum.KeyCode.E then
-            pcall(function() prompt:InputHoldBegin() end)
-        end
-        pcall(setE, true, i)
-        local release = os.clock() + hold
-        while active() and os.clock() < release do task.wait(0.1) end
-        pcall(setE, false, i)
-        if prompt then pcall(function() prompt:InputHoldEnd() end) end
-        task.wait(0.3)
-    end
-    RunService:UnbindFromRenderStep("HeliTakeCam")
-    cam.CameraType = oldType
-
-    local got = taken()
-    lastCF = back -- tombol KEMBALI tetap bisa dipakai
-    if got then
-        takeBtn.Text = "AUTO TAKE: ON | terambil"
-        task.wait(0.5)
-        if char.Parent then char:PivotTo(back) end
-    else
-        -- gagal: tetap di sini supaya bisa ambil manual, jangan dicoba ulang
-        tries[key] = 3
-        takeBtn.Text = "AUTO TAKE: ON | gagal, ambil manual"
-    end
-end
-
-takeBtn.Activated:Connect(function()
-    running = not running
-    takeBtn.Text = running and "AUTO TAKE: ON" or "AUTO TAKE: OFF"
-    if not running then return end
-    tries = {}
-    task.spawn(function()
-        takeBtn.Text = "AUTO TAKE: ON | mencatat kunci lama..."
-        loadArea()
-        snapshot()
-        if running then takeBtn.Text = "AUTO TAKE: ON | tunggu kunci baru" end
-        while running and gui.Parent do
-            local key = findKey()
-            if key then
-                local ok, err = pcall(take, key)
-                if not ok then
-                    warn("[AutoTake] " .. tostring(err))
-                    game:GetService("RunService"):UnbindFromRenderStep("HeliTakeCam")
-                    workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
-                end
-            end
-            task.wait(1.5)
-        end
-    end)
-end)
-
 local function cleanup()
     conn:Disconnect()
     for obj in pairs(found) do
