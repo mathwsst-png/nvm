@@ -1,4 +1,4 @@
-local VERSION = "v2.5"
+local VERSION = "v2.7"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -586,19 +586,13 @@ local function findKey()
     end
 end
 
--- bergantian dua cara input, karena sebagian executor cuma mempan salah satunya
-local function pressE(i)
-    local useKeypress = keypress and keyrelease and i % 2 == 0
-    if useKeypress then
-        keypress(0x45)
-        task.wait(0.08)
-        keyrelease(0x45)
+-- tahan / lepas E. Bergantian dua cara input, sebagian executor cuma mempan salah satunya
+local function setE(down, i)
+    if keypress and keyrelease and i % 2 == 0 then
+        if down then keypress(0x45) else keyrelease(0x45) end
     else
         pcall(function()
-            local vim = game:GetService("VirtualInputManager")
-            vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-            task.wait(0.08)
-            vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            game:GetService("VirtualInputManager"):SendKeyEvent(down, Enum.KeyCode.E, false, game)
         end)
     end
 end
@@ -622,9 +616,27 @@ local function take(key)
     local cam = workspace.CurrentCamera
     local oldType = cam.CameraType
     local RunService = game:GetService("RunService")
+    local startParent = key.Parent
+    local function hidden(obj)
+        local parts = obj:GetDescendants()
+        parts[#parts + 1] = obj
+        local any = false
+        for _, d in ipairs(parts) do
+            if d:IsA("BasePart") then
+                any = true
+                if d.Transparency < 1 then return false end
+            end
+        end
+        return any
+    end
+    local visibleAtStart = not hidden(key)
     local function taken()
         if key:IsDescendantOf(char) or held(key) then return true end
-        if key:IsDescendantOf(workspace) then return false end
+        if key:IsDescendantOf(workspace) then
+            -- sebagian game tidak menghapus kuncinya, cuma dipindah atau disembunyikan
+            return key.Parent ~= startParent or (posOf(key) - start).Magnitude > 3
+                or (visibleAtStart and hidden(key))
+        end
         -- objek hilang: bisa saja cuma di-load ulang, cari kunci di lokasi yang sama
         for _, d in ipairs(workspace:GetDescendants()) do
             if isKeyObject(d) and (posOf(d) - start).Magnitude < 2 then
@@ -646,10 +658,23 @@ local function take(key)
         game:GetService("VirtualInputManager"):SendMouseMoveEvent(v.X, v.Y, game)
     end)
     local i, deadline = 0, os.clock() + 15
-    while running and not taken() and os.clock() < deadline and gui.Parent do
+    local function active()
+        return running and gui.Parent and os.clock() < deadline and not taken()
+    end
+    while active() do
         i = i + 1
-        pcall(pressE, i)
-        task.wait(0.12)
+        -- kalau kuncinya punya ProximityPrompt, tahan prompt-nya langsung juga
+        local prompt = key:FindFirstChildWhichIsA("ProximityPrompt", true)
+        local hold = math.max(prompt and prompt.HoldDuration or 0, 2.5) + 0.3
+        if prompt and prompt.KeyboardKeyCode == Enum.KeyCode.E then
+            pcall(function() prompt:InputHoldBegin() end)
+        end
+        pcall(setE, true, i)
+        local release = os.clock() + hold
+        while active() and os.clock() < release do task.wait(0.1) end
+        pcall(setE, false, i)
+        if prompt then pcall(function() prompt:InputHoldEnd() end) end
+        task.wait(0.3)
     end
     RunService:UnbindFromRenderStep("HeliTakeCam")
     cam.CameraType = oldType
@@ -658,7 +683,7 @@ local function take(key)
     lastCF = back -- tombol KEMBALI tetap bisa dipakai
     if got then
         takeBtn.Text = "AUTO TAKE: ON | terambil"
-        task.wait(2)
+        task.wait(0.5)
         if char.Parent then char:PivotTo(back) end
     else
         -- gagal: tetap di sini supaya bisa ambil manual, jangan dicoba ulang
