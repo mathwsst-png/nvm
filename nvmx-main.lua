@@ -1,303 +1,387 @@
--- Uji: tandai AWAL, rekam pukulan, lalu jalan AWAL -> titik pukul -> pukul
+local VERSION = "v2.0"
+-- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/rekam-main.lua"
+local FILE = "rekaman-jalan.json"
+
 local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
 local PathfindingService = game:GetService("PathfindingService")
 local lp = Players.LocalPlayer
-local UIS = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
-local hit -- data pukulan yang direkam
-local recording, conns = false, {}
 
-local points, markers = {}, {}
-local runId = 0
+local rec -- {place=, frames={}}
+local recording, playing = false, false
+local runId, recStart = 0, 0
+local conns, began, logs = {}, {}, {}
 
+-- ===== UI =====
 local parent
 pcall(function() parent = gethui() end)
 parent = parent or lp:WaitForChild("PlayerGui")
-local old = parent:FindFirstChild("JalanPosisiGui")
+local old = parent:FindFirstChild("RekamGui")
 if old then old:Destroy() end
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "JalanPosisiGui"
+gui.Name = "RekamGui"
 gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(220, 264)
-frame.Position = UDim2.new(0, 10, 0, 60)
+frame.Size = UDim2.fromOffset(260, 330)
+frame.Position = UDim2.fromOffset(10, 50)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
 frame.Draggable = true
 frame.Parent = gui
 
-local function make(class, x, y, w, h, text)
+local function make(class, x, y, w, h, text, to)
     local o = Instance.new(class)
     o.Position = UDim2.fromOffset(x, y)
     o.Size = UDim2.fromOffset(w, h)
     o.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
     o.TextColor3 = Color3.new(1, 1, 1)
     o.Font = Enum.Font.SourceSans
-    o.TextSize = 16
+    o.TextSize = 15
     o.Text = text
-    o.Parent = frame
+    o.Parent = to or frame
     return o
 end
 
-make("TextLabel", 8, 8, 172, 26, "Jalan + Pukul (uji)")
-local closeBtn = make("TextButton", 184, 8, 28, 26, "X")
-local setABtn = make("TextButton", 8, 40, 204, 32, "TANDAI AWAL")
-local setBBtn = make("TextButton", 8, 76, 204, 32, "REKAM PUKUL (POSISI 2)")
-local goBtn = make("TextButton", 8, 112, 204, 32, "JALAN + PUKUL")
-local stopBtn = make("TextButton", 8, 148, 204, 32, "STOP")
-local countBox = make("TextBox", 8, 184, 204, 30, "1")
-countBox.PlaceholderText = "Jumlah pukul"
-countBox.ClearTextOnFocus = false
-local status = make("TextLabel", 8, 220, 204, 36, "Tandai posisi awal dulu")
-status.TextWrapped = true
+make("TextLabel", 8, 8, 212, 26, "Rekam Jalan + Pukul " .. VERSION)
+local closeBtn = make("TextButton", 224, 8, 28, 26, "X")
+local recBtn = make("TextButton", 8, 40, 120, 32, "REKAM")
+local playBtn = make("TextButton", 132, 40, 120, 32, "PUTAR")
+local stopBtn = make("TextButton", 8, 76, 120, 32, "STOP")
+local delBtn = make("TextButton", 132, 76, 120, 32, "HAPUS REKAMAN")
+local logBtn = make("TextButton", 8, 112, 120, 32, "SALIN LOG")
+local updateBtn = make("TextButton", 132, 112, 120, 32, "UPDATE")
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Position = UDim2.fromOffset(8, 150)
+scroll.Size = UDim2.fromOffset(244, 172)
+scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+scroll.CanvasSize = UDim2.new()
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = frame
+
+local logLabel = make("TextLabel", 0, 0, 232, 0, "", scroll)
+logLabel.AutomaticSize = Enum.AutomaticSize.Y
+logLabel.BackgroundTransparency = 1
+logLabel.TextWrapped = true
+logLabel.TextXAlignment = Enum.TextXAlignment.Left
+logLabel.TextYAlignment = Enum.TextYAlignment.Top
+logLabel.TextSize = 14
+
+local function log(msg)
+    logs[#logs + 1] = os.date("%H:%M:%S") .. " " .. msg
+    if #logs > 100 then table.remove(logs, 1) end
+    logLabel.Text = table.concat(logs, "\n")
+    print("[Rekam] " .. msg)
+    task.defer(function() scroll.CanvasPosition = Vector2.new(0, 1e6) end)
+end
 
 local function getChar()
     local char = lp.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local root = char and char:FindFirstChild("HumanoidRootPart")
-    if hum and root and hum.Health > 0 then return hum, root end
+    if hum and root and hum.Health > 0 then return hum, root, char end
 end
 
 local function flatDist(a, b)
     return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
 end
 
-local function setPoint(key, label, color)
-    local _, root = getChar()
-    if not root then status.Text = "Karakter belum siap" return end
-    points[key] = root.Position
-    if markers[key] then markers[key]:Destroy() end
-
-    local p = Instance.new("Part")
-    p.Name = "Marker_" .. key
-    p.Anchored = true
-    p.CanCollide = false
-    p.CanQuery = false
-    p.CanTouch = false
-    p.Material = Enum.Material.Neon
-    p.Color = color
-    p.Transparency = 0.3
-    p.Size = Vector3.new(2, 0.4, 2)
-    p.Position = root.Position - Vector3.new(0, 2.8, 0)
-    p.Parent = workspace
-    markers[key] = p
-
-    local tag = Instance.new("BillboardGui")
-    tag.Size = UDim2.fromOffset(90, 22)
-    tag.StudsOffsetWorldSpace = Vector3.new(0, 4, 0)
-    tag.AlwaysOnTop = true
-    tag.Parent = p
-    local t = Instance.new("TextLabel")
-    t.Size = UDim2.fromScale(1, 1)
-    t.BackgroundTransparency = 1
-    t.TextColor3 = color
-    t.TextStrokeTransparency = 0
-    t.TextSize = 18
-    t.Text = label
-    t.Parent = tag
-
-    status.Text = string.format("%s: (%d, %d, %d)", label, root.Position.X, root.Position.Y, root.Position.Z)
+-- ===== simpan / muat =====
+local function save()
+    local ok, err = pcall(function() writefile(FILE, HttpService:JSONEncode(rec)) end)
+    log(ok and ("Tersimpan ke " .. FILE) or ("ERROR simpan: " .. tostring(err)))
 end
 
--- jalan ke satu titik; return true kalau sampai
-local function walkTo(target, id)
-    local hum, root = getChar()
-    if not hum then return false end
-
-    local path = PathfindingService:CreatePath({AgentRadius = 2, AgentHeight = 5, AgentCanJump = true})
-    local ok = pcall(function() path:ComputeAsync(root.Position, target) end)
-    local waypoints
-    if ok and path.Status == Enum.PathStatus.Success then
-        waypoints = path:GetWaypoints()
+local function load()
+    local ok, data = pcall(function()
+        if not isfile(FILE) then return nil end
+        return HttpService:JSONDecode(readfile(FILE))
+    end)
+    if not ok then log("ERROR muat: " .. tostring(data)) return end
+    if data and data.frames then
+        rec = data
+        log("Rekaman dimuat: " .. #rec.frames .. " titik")
+        if rec.place ~= game.PlaceId then log("PERINGATAN: rekaman dari map lain") end
     else
-        waypoints = {{Position = target}} -- jalur tidak ketemu, jalan lurus
+        log("Belum ada rekaman tersimpan")
     end
-
-    for _, wp in ipairs(waypoints) do
-        local started, lastJump = os.clock(), os.clock()
-        local tol = (wp == waypoints[#waypoints]) and 1.5 or 3
-        while flatDist(root.Position, wp.Position) > tol do
-            if id ~= runId or hum.Health <= 0 or not root.Parent then return false end
-            if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
-            hum:MoveTo(wp.Position)
-            if os.clock() - lastJump > 2 then
-                hum.Jump = true -- coba lompat kalau tersangkut
-                lastJump = os.clock()
-            end
-            if os.clock() - started > 8 then return false end
-            task.wait(0.1)
-        end
-    end
-    return flatDist(root.Position, target) <= 5
 end
 
--- ===== rekam pukulan =====
-local IGNORE = {W=true, A=true, S=true, D=true, Space=true, LeftShift=true, Up=true, Down=true, Left=true, Right=true}
-local began = {}
+-- ===== rekam =====
+local function addFrame(input)
+    local hum, root, char = getChar()
+    if not root then return end
+    local tool = char:FindFirstChildOfClass("Tool")
+    local p, look = root.Position, root.CFrame.LookVector
+    local f = {
+        t = os.clock() - recStart,
+        p = {p.X, p.Y, p.Z},
+        l = {look.X, look.Z},
+        j = hum:GetState() == Enum.HumanoidStateType.Jumping or nil,
+    }
+    if input then
+        f.i = input
+        f.c = {workspace.CurrentCamera.CFrame:GetComponents()}
+        f.tool = tool and tool.Name
+    end
+    rec.frames[#rec.frames + 1] = f
+end
 
-local function insideFrame(pos)
-    local p, s = frame.AbsolutePosition, frame.AbsoluteSize
+local function stopRecord()
+    if not recording then return end
+    addFrame()
+    recording = false
+    recBtn.Text = "REKAM"
+    local hits = 0
+    for _, f in ipairs(rec.frames) do
+        if f.i then hits = hits + 1 end
+    end
+    log(string.format("Rekam selesai: %d titik, %d pukulan, %.1f detik",
+        #rec.frames, hits, rec.frames[#rec.frames] and rec.frames[#rec.frames].t or 0))
+    save()
+end
+
+local lastSample = 0
+conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+    if not recording or os.clock() - lastSample < 0.1 then return end
+    lastSample = os.clock()
+    local hum, root = getChar()
+    if not root then
+        log("ERROR: karakter mati/hilang saat merekam")
+        stopRecord()
+        return
+    end
+    local last = rec.frames[#rec.frames]
+    local jumping = hum:GetState() == Enum.HumanoidStateType.Jumping
+    if not last or (root.Position - Vector3.new(unpack(last.p))).Magnitude > 1.5 or (jumping and not last.j) then
+        addFrame()
+    end
+end)
+
+local IGNORE = {W=true, A=true, S=true, D=true, Space=true, LeftShift=true, Up=true, Down=true, Left=true, Right=true}
+
+local function inside(obj, pos)
+    local p, s = obj.AbsolutePosition, obj.AbsoluteSize
     return pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
 end
 
-local function saveHit(data)
-    local _, root = getChar()
-    if not root then return end
-    recording = false
-    local tool = lp.Character:FindFirstChildOfClass("Tool")
-    data.look = root.CFrame.LookVector
-    data.cam = workspace.CurrentCamera.CFrame
-    data.tool = tool and tool.Name
-    hit = data
-    setPoint("B", "PUKUL", Color3.fromRGB(255, 80, 80))
-
-    -- titik kuning = benda di depan karakter (mis. tembok)
-    if markers.T then markers.T:Destroy() markers.T = nil end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {lp.Character, markers.B}
-    local res = workspace:Raycast(root.Position, data.look * 12, params)
-    if res then
-        local p = Instance.new("Part")
-        p.Shape = Enum.PartType.Ball
-        p.Size = Vector3.new(0.8, 0.8, 0.8)
-        p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch = true, false, false, false
-        p.Material = Enum.Material.Neon
-        p.Color = Color3.fromRGB(255, 255, 0)
-        p.Position = res.Position
-        p.Parent = workspace
-        markers.T = p
-    end
-    status.Text = "Pukulan terekam" .. (res and (": " .. res.Instance.Name) or "")
+local function onJumpButton(pos)
+    local touch = lp.PlayerGui:FindFirstChild("TouchGui")
+    local jump = touch and touch:FindFirstChild("JumpButton", true)
+    return jump ~= nil and inside(jump, pos)
 end
 
-conns[1] = UIS.InputBegan:Connect(function(input, processed)
+conns[#conns + 1] = UIS.InputBegan:Connect(function(input, processed)
     if not recording then return end
     local t = input.UserInputType
     if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-        began[input] = {pos = input.Position, time = os.clock()}
+        began[input] = {x = input.Position.X, y = input.Position.Y, time = os.clock()}
     elseif t == Enum.UserInputType.Keyboard and not processed and not IGNORE[input.KeyCode.Name] then
-        saveHit({kind = "key", key = input.KeyCode})
+        addFrame({kind = "key", key = input.KeyCode.Name})
+        log("Terekam tombol " .. input.KeyCode.Name)
     end
 end)
 
--- hanya ketukan singkat yang direkam (geser kamera / joystick diabaikan)
-conns[2] = UIS.InputEnded:Connect(function(input)
+-- hanya ketukan singkat (geser kamera / joystick / lompat diabaikan)
+conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
     local b = began[input]
     began[input] = nil
     if not (recording and b) then return end
-    if insideFrame(b.pos) or os.clock() - b.time > 0.4 or (input.Position - b.pos).Magnitude > 12 then return end
+    local pos = Vector2.new(b.x, b.y)
+    local moved = (Vector2.new(input.Position.X, input.Position.Y) - pos).Magnitude
+    if inside(frame, pos) or onJumpButton(pos) or os.clock() - b.time > 0.4 or moved > 12 then return end
     local kind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
-    saveHit({kind = kind, pos = b.pos})
+    addFrame({kind = kind, x = b.x, y = b.y})
+    log("Terekam pukulan")
 end)
 
+-- ===== putar =====
 local function press(data)
-    local ok = pcall(function()
+    local ok, err = pcall(function()
         local vim = game:GetService("VirtualInputManager")
         if data.kind == "key" then
-            vim:SendKeyEvent(true, data.key, false, game)
+            vim:SendKeyEvent(true, Enum.KeyCode[data.key], false, game)
             task.wait(0.05)
-            vim:SendKeyEvent(false, data.key, false, game)
+            vim:SendKeyEvent(false, Enum.KeyCode[data.key], false, game)
+            return
+        end
+        local p = Vector2.new(data.x, data.y) + GuiService:GetGuiInset()
+        if data.kind == "touch" then
+            vim:SendTouchEvent(7, 0, p.X, p.Y)
+            task.wait(0.05)
+            vim:SendTouchEvent(7, 2, p.X, p.Y)
         else
-            local p = data.pos + GuiService:GetGuiInset()
-            if data.kind == "touch" then
-                vim:SendTouchEvent(7, 0, p.X, p.Y)
-                task.wait(0.05)
-                vim:SendTouchEvent(7, 2, p.X, p.Y)
-            else
-                vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
-                task.wait(0.05)
-                vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
-            end
+            vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+            task.wait(0.05)
+            vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
         end
     end)
     if not ok then
-        local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-        if tool then tool:Activate() ok = true end
+        local _, _, char = getChar()
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        assert(tool, "input tidak didukung: " .. tostring(err))
+        tool:Activate()
     end
-    return ok
 end
 
-local function doHit(id)
+local function moveTo(target, tol, id, jump)
     local hum, root = getChar()
-    if not hum then return false end
-    if hit.tool then
-        local tool = lp.Backpack:FindFirstChild(hit.tool)
-        if tool then hum:EquipTool(tool) task.wait(0.3) end
+    assert(hum, "karakter mati/hilang")
+    local started = os.clock()
+    if jump then hum.Jump = true end
+    while flatDist(root.Position, target) > tol do
+        if id ~= runId then return end
+        assert(hum.Health > 0 and root.Parent, "karakter mati/hilang")
+        hum:MoveTo(target)
+        if os.clock() - started > 2 then hum.Jump = true end
+        assert(os.clock() - started < 8, "tersangkut")
+        task.wait()
     end
+end
 
+local function goToStart(target, id)
+    local _, root = getChar()
+    assert(root, "karakter belum siap")
+    if flatDist(root.Position, target) <= 2 then return end
+    log("Menuju titik awal...")
+    local path = PathfindingService:CreatePath({AgentRadius = 2, AgentHeight = 5, AgentCanJump = true})
+    local ok = pcall(function() path:ComputeAsync(root.Position, target) end)
+    if ok and path.Status == Enum.PathStatus.Success then
+        for _, wp in ipairs(path:GetWaypoints()) do
+            if id ~= runId then return end
+            moveTo(wp.Position, 3, id, wp.Action == Enum.PathWaypointAction.Jump)
+        end
+    else
+        log("Jalur otomatis tidak ketemu, jalan lurus")
+    end
+    moveTo(target, 1.5, id)
+end
+
+local function doInput(f, id)
+    local hum, root, char = getChar()
+    assert(hum, "karakter mati/hilang")
+    if f.tool and not char:FindFirstChild(f.tool) then
+        local tool = lp.Backpack:FindFirstChild(f.tool)
+        assert(tool, "alat tidak ada: " .. f.tool)
+        hum:EquipTool(tool)
+        task.wait(0.3)
+    end
+    if id ~= runId then return end
     local cam = workspace.CurrentCamera
     local oldType, oldRotate = cam.CameraType, hum.AutoRotate
+    hum:MoveTo(root.Position)
     hum.AutoRotate = false
     cam.CameraType = Enum.CameraType.Scriptable
-    local ok, result = pcall(function()
-        local n = math.clamp(math.floor(tonumber(countBox.Text) or 1), 1, 50)
-        for _ = 1, n do
-            if id ~= runId then return false end
-            local flat = Vector3.new(hit.look.X, 0, hit.look.Z)
-            root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
-            cam.CFrame = hit.cam
-            task.wait(0.15)
-            if not press(hit) then return false end
-            task.wait(0.6)
-        end
-        return true
+    local ok, err = pcall(function()
+        root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(f.l[1], 0, f.l[2]))
+        cam.CFrame = CFrame.new(unpack(f.c))
+        task.wait(0.15)
+        press(f.i)
+        task.wait(0.1)
     end)
     cam.CameraType = oldType
     hum.AutoRotate = oldRotate
-    return ok and result
+    assert(ok, err)
 end
 
-local function stop()
-    recording = false
+local function stopAll()
     runId = runId + 1
+    playing = false
+    stopRecord()
     local hum, root = getChar()
     if hum then hum:MoveTo(root.Position) end
 end
 
-setABtn.Activated:Connect(function() setPoint("A", "AWAL", Color3.fromRGB(0, 255, 0)) end)
-setBBtn.Activated:Connect(function()
-    stop()
-    status.Text = "Pukul sekarang (1x ketuk/klik)..."
-    task.wait(0.2)
-    recording = true
-end)
-
-goBtn.Activated:Connect(function()
-    if not (points.A and hit) then status.Text = "Tandai AWAL dan REKAM PUKUL dulu" return end
-    stop()
-    local id = runId
-    local _, root = getChar()
-    if not root then status.Text = "Karakter belum siap" return end
-
-    if flatDist(root.Position, points.A) > 5 then
-        status.Text = "Menuju AWAL..."
-        if not walkTo(points.A, id) then
-            if id == runId then status.Text = "Gagal ke AWAL" end
-            return
+local function play()
+    if playing or recording then return end
+    if not rec or #rec.frames == 0 then log("Belum ada rekaman") return end
+    playing = true
+    runId = runId + 1
+    local id, step = runId, 0
+    local ok, err = pcall(function()
+        goToStart(Vector3.new(unpack(rec.frames[1].p)), id)
+        log("Mulai putar")
+        local start = os.clock()
+        for i, f in ipairs(rec.frames) do
+            step = i
+            if id ~= runId then return end
+            moveTo(Vector3.new(unpack(f.p)), f.i and 1.5 or 2.5, id, f.j)
+            -- ikuti jeda asli rekaman (mis. menunggu di satu tempat)
+            while id == runId and os.clock() - start < f.t do task.wait() end
+            if id == runId and f.i then
+                doInput(f, id)
+                log("Pukul di titik " .. i)
+            end
+        end
+    end)
+    if id == runId then
+        playing = false
+        if ok then
+            log("SELESAI: rekaman diputar sampai akhir")
+        else
+            log("ERROR di titik " .. step .. ": " .. tostring(err))
         end
     end
+end
 
-    status.Text = "Menuju titik pukul..."
-    local arrived = walkTo(points.B, id)
-    if id ~= runId then return end
-    if not arrived then status.Text = "Gagal / tersangkut" return end
-    status.Text = "Memukul..."
-    local done = doHit(id)
-    if id == runId then status.Text = done and "Selesai pukul" or "Gagal memukul" end
-end)
-
-stopBtn.Activated:Connect(function()
-    stop()
-    status.Text = "Dihentikan"
-end)
-
-closeBtn.Activated:Connect(function()
-    stop()
+local function cleanup()
+    stopAll()
     for _, c in ipairs(conns) do c:Disconnect() end
-    for _, m in pairs(markers) do m:Destroy() end
     gui:Destroy()
+end
+
+recBtn.Activated:Connect(function()
+    if recording then stopRecord() return end
+    if playing then log("Tekan STOP dulu") return end
+    if not getChar() then log("ERROR: karakter belum siap") return end
+    rec = {place = game.PlaceId, frames = {}}
+    recStart, began, recording = os.clock(), {}, true
+    recBtn.Text = "SELESAI REKAM"
+    addFrame()
+    log("Merekam...")
 end)
+playBtn.Activated:Connect(play)
+stopBtn.Activated:Connect(function() stopAll() log("Dihentikan") end)
+delBtn.Activated:Connect(function()
+    stopAll()
+    rec = nil
+    pcall(function() delfile(FILE) end)
+    log("Rekaman dihapus")
+end)
+logBtn.Activated:Connect(function()
+    local ok = pcall(function() (setclipboard or toclipboard)(table.concat(logs, "\n")) end)
+    log(ok and "Log tersalin" or "ERROR: clipboard tidak didukung")
+end)
+closeBtn.Activated:Connect(cleanup)
+
+-- ===== update dari GitHub =====
+local function number(v)
+    local major, minor = tostring(v):match("(%d+)%.(%d+)")
+    return (tonumber(major) or 0) * 1000 + (tonumber(minor) or 0)
+end
+
+updateBtn.Activated:Connect(function()
+    log("Cek update...")
+    local ok, err = pcall(function()
+        local source = game:HttpGet(URL .. "?t=" .. os.time())
+        local remote = source:match('VERSION%s*=%s*"([^"]+)"')
+        assert(remote, "versi di GitHub tidak terbaca")
+        if number(remote) <= number(VERSION) then
+            log("Sudah versi terbaru (" .. VERSION .. ")")
+            return
+        end
+        local fn = assert(loadstring(source))
+        cleanup()
+        task.spawn(fn)
+    end)
+    if not ok then log("ERROR update: " .. tostring(err)) end
+end)
+
+load()
