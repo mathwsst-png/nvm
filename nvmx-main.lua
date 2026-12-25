@@ -1,4 +1,4 @@
-local VERSION = "v2.1"
+local VERSION = "v2.2"
 -- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/rekam-main.lua"
 local FILE = "rekaman-jalan.json"
@@ -29,7 +29,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(260, 366)
+frame.Size = UDim2.fromOffset(260, 404)
 frame.Position = UDim2.fromOffset(10, 50)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -59,7 +59,7 @@ local logBtn = make("TextButton", 8, 112, 120, 32, "SALIN LOG")
 local updateBtn = make("TextButton", 132, 112, 120, 32, "UPDATE")
 
 local scroll = Instance.new("ScrollingFrame")
-scroll.Position = UDim2.fromOffset(8, 186)
+scroll.Position = UDim2.fromOffset(8, 224)
 scroll.Size = UDim2.fromOffset(244, 172)
 scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
 scroll.CanvasSize = UDim2.new()
@@ -91,6 +91,77 @@ end
 
 local function flatDist(a, b)
     return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+local waitBtn = make("TextButton", 8, 186, 160, 32, "TITIK TUNGGU POLISI")
+local distBox = make("TextBox", 172, 186, 80, 32, "15")
+distBox.ClearTextOnFocus = false
+
+-- ===== polisi (NPC) =====
+local POLICE = {"police", "cop", "officer", "swat", "sheriff", "guard"}
+local npcCache, npcTime = {}, 0
+
+local function safeDist()
+    return math.clamp(tonumber(distBox.Text) or 15, 5, 60)
+end
+
+local function police()
+    if os.clock() - npcTime > 1 then
+        npcTime, npcCache = os.clock(), {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("Humanoid") and d.Health > 0 and not Players:GetPlayerFromCharacter(d.Parent) then
+                local name = (d.Parent:GetFullName() .. " " .. d.DisplayName):lower():gsub("^workspace%.", "")
+                for _, p in ipairs(POLICE) do
+                    if name:find("%f[%a]" .. p) or (p == "police" and d.Parent.Name:lower():find(p)) then
+                        npcCache[#npcCache + 1] = d.Parent
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return npcCache
+end
+
+local function nearestPolice(pos)
+    local best, bestDist = nil, math.huge
+    for _, m in ipairs(police()) do
+        if m.Parent then
+            local p = m:GetPivot().Position
+            local d = (p - pos).Magnitude
+            if d < bestDist then best, bestDist = p, d end
+        end
+    end
+    return best, bestDist
+end
+
+-- tunggu polisi muncul, lalu semua menjauh dari pintu masuk
+local function waitPolice(door, id)
+    local started, clear, seen, lastLog = os.clock(), nil, false, 0
+    log("Menunggu polisi keluar...")
+    while id == runId do
+        local _, dist = nearestPolice(door)
+        if dist <= 60 then seen = true end
+        if seen and dist > safeDist() then
+            clear = clear or os.clock()
+            if os.clock() - clear >= 4 then log("Pintu aman, masuk") return end
+        else
+            clear = nil
+        end
+        if os.clock() - lastLog > 3 then
+            lastLog = os.clock()
+            log(string.format("Polisi: %d, terdekat ke pintu: %s", #police(),
+                dist == math.huge and "-" or math.floor(dist) .. " stud"))
+        end
+        if not seen and os.clock() - started > 30 then
+            for _, d in ipairs(workspace:GetDescendants()) do
+                if d:IsA("Humanoid") and not Players:GetPlayerFromCharacter(d.Parent) then log("NPC ada: " .. d.Parent:GetFullName()) end
+            end
+            error("polisi tidak terdeteksi, kirim log ini")
+        end
+        assert(os.clock() - started < 90, "pintu belum aman setelah 90 detik")
+        task.wait(0.2)
+    end
 end
 
 -- ===== kamera dipegang script =====
@@ -305,7 +376,14 @@ local function moveTo(target, tol, id, jump)
     while flatDist(root.Position, target) > tol do
         if id ~= runId then return end
         assert(hum.Health > 0 and root.Parent, "karakter mati/hilang")
-        hum:MoveTo(target)
+        local cop, dist = nearestPolice(root.Position)
+        if cop and dist < safeDist() * 0.7 then
+            local away = Vector3.new(root.Position.X - cop.X, 0, root.Position.Z - cop.Z)
+            if away.Magnitude > 0.1 then hum:MoveTo(root.Position + away.Unit * 6) end
+            started = os.clock()
+        else
+            hum:MoveTo(target)
+        end
         if os.clock() - started > 2 then hum.Jump = true end
         assert(os.clock() - started < 8, "tersangkut")
         task.wait()
@@ -330,6 +408,37 @@ local function goToStart(target, id)
     moveTo(target, 1.5, id)
 end
 
+local function isOpen(door, act, pos)
+    if not door.Parent or not door.Enabled or door.ActionText ~= act then return true end
+    local now = promptPos(door)
+    return now ~= nil and (now - pos).Magnitude > 0.5
+end
+
+local function holdPrompt(door, seconds)
+    door:InputHoldBegin()
+    task.wait(seconds)
+    door:InputHoldEnd()
+end
+
+local function openDoor(door, id)
+    local act, pos = door.ActionText, promptPos(door)
+    holdPrompt(door, 0.1) -- coba 1x
+    task.wait(1)
+    if id ~= runId then return end
+    if isOpen(door, act, pos) then log("Pintu terbuka") return end
+    local seconds = math.max(door.HoldDuration, 3) + 0.5
+    log(string.format("Pintu terkunci, tahan E %.1f detik", seconds))
+    holdPrompt(door, seconds)
+    task.wait(1)
+    if id ~= runId then return end
+    -- setelah kunci terbuka, sebagian pintu masih perlu dipencet sekali lagi
+    if door.Parent and door.Enabled and promptPos(door) and (promptPos(door) - pos).Magnitude <= 0.5 then
+        holdPrompt(door, door.HoldDuration + 0.1)
+        task.wait(1)
+    end
+    log(isOpen(door, act, pos) and "Pintu terbuka" or "PERINGATAN: pintu mungkin masih terkunci")
+end
+
 local function doInput(f, id)
     local hum, root, char = getChar()
     assert(hum, "karakter mati/hilang")
@@ -352,13 +461,12 @@ local function doInput(f, id)
         root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(look.X, 0, look.Z))
         if door then lookToward(pos) else aim = CFrame.new(unpack(f.c)) end
         task.wait(0.4)
-        if door and door.ActionText ~= f.door.act then
-            log("Pintu sudah " .. (f.door.act == "Open" and "terbuka" or "tertutup") .. ", dilewati")
-        elseif door and fireproximityprompt then
-            fireproximityprompt(door)
-            log("Pintu: " .. f.door.act)
+        if door and f.door.act == "Open" and door.ActionText == "Close" then
+            log("Pintu sudah terbuka, dilewati")
+        elseif door then
+            openDoor(door, id)
         else
-            if f.door and not door then log("PERINGATAN: pintu tidak ketemu, tekan E biasa") end
+            if f.door then log("PERINGATAN: pintu tidak ketemu, tekan E biasa") end
             press(f.i)
         end
         task.wait(0.2)
@@ -402,6 +510,17 @@ local function play()
                 if k == #rec.frames then lookToward(Vector3.new(unpack(nxt.p))) end
             end
             moveTo(Vector3.new(unpack(f.p)), f.i and 1.5 or 2.5, id, f.j)
+            if f.wait and id == runId then
+                local target = f.p
+                for k = i + 1, #rec.frames do
+                    if rec.frames[k].door then target = rec.frames[k].door.p break end
+                end
+                local door = Vector3.new(unpack(target))
+                lookToward(door)
+                local before = os.clock()
+                waitPolice(door, id)
+                start = start + (os.clock() - before)
+            end
             -- ikuti jeda asli rekaman (mis. menunggu di satu tempat)
             while id == runId and os.clock() - start < f.t do task.wait() end
             if id == runId and f.i then
@@ -439,6 +558,13 @@ lockBtn.Activated:Connect(function()
         locked = cam - root.Position
     end
     lockBtn.Text = "KUNCI KAMERA: " .. (locked and "HIDUP" or "MATI")
+end)
+
+waitBtn.Activated:Connect(function()
+    if not recording then log("Tekan REKAM dulu") return end
+    addFrame()
+    rec.frames[#rec.frames].wait = true
+    log("Titik tunggu polisi ditandai")
 end)
 
 recBtn.Activated:Connect(function()
