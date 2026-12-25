@@ -1,7 +1,6 @@
-
-local VERSION = "v2.3"
+local VERSION = "v2.4"
 -- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
-local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/rekam-main.lua"
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
 local FILE = "rekaman-jalan.json"
 
 local Players = game:GetService("Players")
