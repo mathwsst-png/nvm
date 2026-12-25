@@ -1,4 +1,4 @@
-local VERSION = "v2.4"
+local VERSION = "v2.5"
 -- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
 local FILE = "rekaman-jalan.json"
@@ -228,6 +228,46 @@ local function nearestDoor(wanted)
     return best, bestPos
 end
 
+-- ===== pantau ProximityPrompt =====
+local PPS = game:GetService("ProximityPromptService")
+local shown, fired, seenAt = {}, {}, {}
+local autoDoor -- diisi di bawah
+
+local function info(p)
+    return string.format("%s | %s/%s | key=%s hold=%.1f jarak=%.0f lihat=%s style=%s",
+        p:GetFullName(), p.ObjectText, p.ActionText, p.KeyboardKeyCode.Name, p.HoldDuration,
+        p.MaxActivationDistance, tostring(p.RequiresLineOfSight), p.Style.Name)
+end
+
+conns[#conns + 1] = PPS.PromptShown:Connect(function(p)
+    shown[p] = true
+    if os.clock() - (seenAt[p] or -10) > 5 then
+        seenAt[p] = os.clock()
+        log("MUNCUL " .. info(p))
+    end
+end)
+conns[#conns + 1] = PPS.PromptHidden:Connect(function(p) shown[p] = nil end)
+conns[#conns + 1] = PPS.PromptButtonHoldBegan:Connect(function(p)
+    log("MULAI TAHAN " .. p.ObjectText .. "/" .. p.ActionText)
+end)
+conns[#conns + 1] = PPS.PromptTriggered:Connect(function(p)
+    fired[p] = os.clock()
+    log("DITERIMA " .. p.ObjectText .. "/" .. p.ActionText)
+    task.delay(1, function()
+        if p.Parent then log("SETELAH 1 dtk: " .. p.ActionText .. " aktif=" .. tostring(p.Enabled)) end
+    end)
+end)
+
+local function isDoor(p)
+    return (p.ObjectText .. p:GetFullName()):lower():find("door") ~= nil
+end
+
+local function shownPrompt(doorOnly)
+    for p in pairs(shown) do
+        if p.Parent and p.Enabled and (not doorOnly or isDoor(p)) then return p end
+    end
+end
+
 -- ===== simpan / muat =====
 local function save()
     local ok, err = pcall(function() writefile(FILE, HttpService:JSONEncode(rec)) end)
@@ -378,6 +418,7 @@ local function moveTo(target, tol, id, jump)
     while flatDist(root.Position, target) > tol do
         if id ~= runId then return end
         assert(hum.Health > 0 and root.Parent, "karakter mati/hilang")
+        if autoDoor and autoDoor(id) then started = os.clock() end
         local cop, dist = nearestPolice(root.Position)
         if cop and dist < safeDist() * 0.7 then
             local away = Vector3.new(root.Position.X - cop.X, 0, root.Position.Z - cop.Z)
@@ -410,52 +451,74 @@ local function goToStart(target, id)
     moveTo(target, 1.5, id)
 end
 
-local function isOpen(door, act, pos)
-    if not door.Parent or not door.Enabled or door.ActionText ~= act then return true end
-    local now = promptPos(door)
-    return now ~= nil and (now - pos).Magnitude > 0.5
+-- potret keadaan pintu, supaya tahu benar-benar berubah atau tidak
+local function snapshot(p)
+    local parts = {p.ActionText, tostring(p.Enabled)}
+    local node = p.Parent
+    local model = node and node:FindFirstAncestorOfClass("Model")
+    if model and model ~= workspace and model:GetExtentsSize().Magnitude < 30 then node = model end
+    if node then
+        local list = node:GetDescendants()
+        list[#list + 1] = node
+        for _, d in ipairs(list) do
+            if d:IsA("BasePart") then
+                local v = d.Position + d.CFrame.LookVector
+                parts[#parts + 1] = string.format("%.0f,%.0f,%.0f,%s", v.X, v.Y, v.Z, tostring(d.CanCollide))
+            end
+        end
+    end
+    return table.concat(parts, ";")
 end
 
--- kamera dari kepala, titik tengah layar tepat di prompt
-local function aimAt(pos)
-    local _, root = getChar()
-    if not root then return end
-    local head = root.Position + Vector3.new(0, 2, 0)
-    local dir = (pos - head).Unit
-    aim = CFrame.lookAt(head - dir * 1.5, pos)
-end
+local tried = {}
 
 local function openDoor(door, id)
-    local act, pos = door.ActionText, promptPos(door)
+    tried[door] = os.clock()
+    local _, root = getChar()
+    if root then getChar():MoveTo(root.Position) end
+    local before = snapshot(door)
     local hold = math.max(door.HoldDuration, 3) + 0.5
+    local function direct(seconds)
+        door:InputHoldBegin()
+        task.wait(seconds)
+        door:InputHoldEnd()
+    end
     local function key(seconds)
         local vim = game:GetService("VirtualInputManager")
         vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
         task.wait(seconds)
         vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
     end
-    local function direct(seconds)
-        door:InputHoldBegin()
-        task.wait(seconds)
-        door:InputHoldEnd()
-    end
+    local tap = door.HoldDuration + 0.15
     local tries = {
-        {"tekan E 1x", function() key(0.1) end},
-        {"tahan E", function() key(hold) end},
-        {"tahan prompt langsung", function() direct(hold) end},
+        {"tekan prompt 1x", function() direct(tap) end},
         {"fireproximityprompt", function() fireproximityprompt(door) end},
+        {"tombol E 1x", function() key(tap) end},
+        {"tahan prompt", function() direct(hold) end},
+        {"tahan tombol E", function() key(hold) end},
     }
     for _, try in ipairs(tries) do
         if id ~= runId then return end
-        aimAt(pos)
-        task.wait(0.6)
         log("Pintu: " .. try[1])
         local ok, err = pcall(try[2])
         if not ok then log("ERROR " .. try[1] .. ": " .. tostring(err)) end
         task.wait(1.2)
-        if isOpen(door, act, pos) then log("Berhasil terbuka") return end
+        if not door.Parent or snapshot(door) ~= before then
+            tried[door] = os.clock()
+            log("Berhasil terbuka lewat: " .. try[1])
+            return
+        end
+        log(fired[door] and "Diterima game tapi pintu tidak berubah (terkunci?)" or "Belum diterima game")
     end
-    error("pintu tidak mau terbuka (" .. door:GetFullName() .. ")")
+    error("pintu tidak mau terbuka: " .. info(door))
+end
+
+autoDoor = function(id)
+    if not playing then return false end
+    local p = shownPrompt(true)
+    if not p or p.ActionText ~= "Open" or os.clock() - (tried[p] or -20) < 10 then return false end
+    openDoor(p, id)
+    return true
 end
 
 local function doInput(f, id)
@@ -470,26 +533,29 @@ local function doInput(f, id)
     end
     if id ~= runId then return end
 
-    local door, pos
-    if f.i.kind == "key" and f.i.key == "E" then
-        door, pos = nearestDoor(f.door and Vector3.new(unpack(f.door.p)))
+    local isE = f.i.kind == "key" and f.i.key == "E"
+    if isE then
+        -- pakai prompt yang sedang tampil, kalau tidak ada cari yang terdekat
+        local door = shownPrompt(true) or (f.door and nearestDoor(Vector3.new(unpack(f.door.p))))
+        if door and isDoor(door) then
+            local want = f.door and f.door.act or "Open"
+            if door.ActionText == want and os.clock() - (tried[door] or -20) >= 10 then
+                openDoor(door, id)
+            else
+                log("Pintu sudah ditangani, E dilewati")
+            end
+            return
+        end
     end
+
     local oldRotate = hum.AutoRotate
     hum:MoveTo(root.Position)
     hum.AutoRotate = false
     local ok, err = pcall(function()
-        local look = door and (pos - root.Position) or Vector3.new(f.l[1], 0, f.l[2])
-        root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(look.X, 0, look.Z))
-        if door then aimAt(pos) else aim = CFrame.new(unpack(f.c)) end
+        root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(f.l[1], 0, f.l[2]))
+        aim = CFrame.new(unpack(f.c))
         task.wait(0.4)
-        if door and f.door and f.door.act == "Open" and door.ActionText == "Close" then
-            log("Pintu sudah terbuka, dilewati")
-        elseif door then
-            openDoor(door, id)
-        else
-            if f.i.key == "E" then log("PERINGATAN: prompt E tidak ketemu, tekan E biasa") end
-            press(f.i)
-        end
+        press(f.i)
         task.wait(0.2)
     end)
     hum.AutoRotate = oldRotate
