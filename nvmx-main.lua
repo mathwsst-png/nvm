@@ -1,7 +1,11 @@
--- Uji: tandai posisi AWAL dan posisi 2, lalu jalan AWAL -> 2
+-- Uji: tandai AWAL, rekam pukulan, lalu jalan AWAL -> titik pukul -> pukul
 local Players = game:GetService("Players")
 local PathfindingService = game:GetService("PathfindingService")
 local lp = Players.LocalPlayer
+local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local hit -- data pukulan yang direkam
+local recording, conns = false, {}
 
 local points, markers = {}, {}
 local runId = 0
@@ -18,7 +22,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(220, 228)
+frame.Size = UDim2.fromOffset(220, 264)
 frame.Position = UDim2.new(0, 10, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -38,13 +42,16 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 172, 26, "Jalan Posisi (uji)")
+make("TextLabel", 8, 8, 172, 26, "Jalan + Pukul (uji)")
 local closeBtn = make("TextButton", 184, 8, 28, 26, "X")
 local setABtn = make("TextButton", 8, 40, 204, 32, "TANDAI AWAL")
-local setBBtn = make("TextButton", 8, 76, 204, 32, "TANDAI POSISI 2")
-local goBtn = make("TextButton", 8, 112, 204, 32, "JALAN: AWAL -> 2")
+local setBBtn = make("TextButton", 8, 76, 204, 32, "REKAM PUKUL (POSISI 2)")
+local goBtn = make("TextButton", 8, 112, 204, 32, "JALAN + PUKUL")
 local stopBtn = make("TextButton", 8, 148, 204, 32, "STOP")
-local status = make("TextLabel", 8, 184, 204, 36, "Tandai posisi awal dulu")
+local countBox = make("TextBox", 8, 184, 204, 30, "1")
+countBox.PlaceholderText = "Jumlah pukul"
+countBox.ClearTextOnFocus = false
+local status = make("TextLabel", 8, 220, 204, 36, "Tandai posisi awal dulu")
 status.TextWrapped = true
 
 local function getChar()
@@ -111,7 +118,8 @@ local function walkTo(target, id)
 
     for _, wp in ipairs(waypoints) do
         local started, lastJump = os.clock(), os.clock()
-        while flatDist(root.Position, wp.Position) > 3 do
+        local tol = (wp == waypoints[#waypoints]) and 1.5 or 3
+        while flatDist(root.Position, wp.Position) > tol do
             if id ~= runId or hum.Health <= 0 or not root.Parent then return false end
             if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
             hum:MoveTo(wp.Position)
@@ -126,17 +134,140 @@ local function walkTo(target, id)
     return flatDist(root.Position, target) <= 5
 end
 
+-- ===== rekam pukulan =====
+local IGNORE = {W=true, A=true, S=true, D=true, Space=true, LeftShift=true, Up=true, Down=true, Left=true, Right=true}
+local began = {}
+
+local function insideFrame(pos)
+    local p, s = frame.AbsolutePosition, frame.AbsoluteSize
+    return pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
+end
+
+local function saveHit(data)
+    local _, root = getChar()
+    if not root then return end
+    recording = false
+    local tool = lp.Character:FindFirstChildOfClass("Tool")
+    data.look = root.CFrame.LookVector
+    data.cam = workspace.CurrentCamera.CFrame
+    data.tool = tool and tool.Name
+    hit = data
+    setPoint("B", "PUKUL", Color3.fromRGB(255, 80, 80))
+
+    -- titik kuning = benda di depan karakter (mis. tembok)
+    if markers.T then markers.T:Destroy() markers.T = nil end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {lp.Character, markers.B}
+    local res = workspace:Raycast(root.Position, data.look * 12, params)
+    if res then
+        local p = Instance.new("Part")
+        p.Shape = Enum.PartType.Ball
+        p.Size = Vector3.new(0.8, 0.8, 0.8)
+        p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch = true, false, false, false
+        p.Material = Enum.Material.Neon
+        p.Color = Color3.fromRGB(255, 255, 0)
+        p.Position = res.Position
+        p.Parent = workspace
+        markers.T = p
+    end
+    status.Text = "Pukulan terekam" .. (res and (": " .. res.Instance.Name) or "")
+end
+
+conns[1] = UIS.InputBegan:Connect(function(input, processed)
+    if not recording then return end
+    local t = input.UserInputType
+    if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+        began[input] = {pos = input.Position, time = os.clock()}
+    elseif t == Enum.UserInputType.Keyboard and not processed and not IGNORE[input.KeyCode.Name] then
+        saveHit({kind = "key", key = input.KeyCode})
+    end
+end)
+
+-- hanya ketukan singkat yang direkam (geser kamera / joystick diabaikan)
+conns[2] = UIS.InputEnded:Connect(function(input)
+    local b = began[input]
+    began[input] = nil
+    if not (recording and b) then return end
+    if insideFrame(b.pos) or os.clock() - b.time > 0.4 or (input.Position - b.pos).Magnitude > 12 then return end
+    local kind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
+    saveHit({kind = kind, pos = b.pos})
+end)
+
+local function press(data)
+    local ok = pcall(function()
+        local vim = game:GetService("VirtualInputManager")
+        if data.kind == "key" then
+            vim:SendKeyEvent(true, data.key, false, game)
+            task.wait(0.05)
+            vim:SendKeyEvent(false, data.key, false, game)
+        else
+            local p = data.pos + GuiService:GetGuiInset()
+            if data.kind == "touch" then
+                vim:SendTouchEvent(7, 0, p.X, p.Y)
+                task.wait(0.05)
+                vim:SendTouchEvent(7, 2, p.X, p.Y)
+            else
+                vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+                task.wait(0.05)
+                vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+            end
+        end
+    end)
+    if not ok then
+        local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+        if tool then tool:Activate() ok = true end
+    end
+    return ok
+end
+
+local function doHit(id)
+    local hum, root = getChar()
+    if not hum then return false end
+    if hit.tool then
+        local tool = lp.Backpack:FindFirstChild(hit.tool)
+        if tool then hum:EquipTool(tool) task.wait(0.3) end
+    end
+
+    local cam = workspace.CurrentCamera
+    local oldType, oldRotate = cam.CameraType, hum.AutoRotate
+    hum.AutoRotate = false
+    cam.CameraType = Enum.CameraType.Scriptable
+    local ok, result = pcall(function()
+        local n = math.clamp(math.floor(tonumber(countBox.Text) or 1), 1, 50)
+        for _ = 1, n do
+            if id ~= runId then return false end
+            local flat = Vector3.new(hit.look.X, 0, hit.look.Z)
+            root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
+            cam.CFrame = hit.cam
+            task.wait(0.15)
+            if not press(hit) then return false end
+            task.wait(0.6)
+        end
+        return true
+    end)
+    cam.CameraType = oldType
+    hum.AutoRotate = oldRotate
+    return ok and result
+end
+
 local function stop()
+    recording = false
     runId = runId + 1
     local hum, root = getChar()
     if hum then hum:MoveTo(root.Position) end
 end
 
 setABtn.Activated:Connect(function() setPoint("A", "AWAL", Color3.fromRGB(0, 255, 0)) end)
-setBBtn.Activated:Connect(function() setPoint("B", "POSISI 2", Color3.fromRGB(255, 80, 80)) end)
+setBBtn.Activated:Connect(function()
+    stop()
+    status.Text = "Pukul sekarang (1x ketuk/klik)..."
+    task.wait(0.2)
+    recording = true
+end)
 
 goBtn.Activated:Connect(function()
-    if not (points.A and points.B) then status.Text = "Tandai AWAL dan POSISI 2 dulu" return end
+    if not (points.A and hit) then status.Text = "Tandai AWAL dan REKAM PUKUL dulu" return end
     stop()
     local id = runId
     local _, root = getChar()
@@ -150,11 +281,13 @@ goBtn.Activated:Connect(function()
         end
     end
 
-    status.Text = "Menuju POSISI 2..."
+    status.Text = "Menuju titik pukul..."
     local arrived = walkTo(points.B, id)
-    if id == runId then
-        status.Text = arrived and "Sampai di POSISI 2" or "Gagal / tersangkut"
-    end
+    if id ~= runId then return end
+    if not arrived then status.Text = "Gagal / tersangkut" return end
+    status.Text = "Memukul..."
+    local done = doHit(id)
+    if id == runId then status.Text = done and "Selesai pukul" or "Gagal memukul" end
 end)
 
 stopBtn.Activated:Connect(function()
@@ -164,6 +297,7 @@ end)
 
 closeBtn.Activated:Connect(function()
     stop()
+    for _, c in ipairs(conns) do c:Disconnect() end
     for _, m in pairs(markers) do m:Destroy() end
     gui:Destroy()
 end)
