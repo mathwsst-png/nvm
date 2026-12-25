@@ -1,4 +1,4 @@
-local VERSION = "v2.0"
+local VERSION = "v2.1"
 -- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/rekam-main.lua"
 local FILE = "rekaman-jalan.json"
@@ -29,7 +29,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(260, 330)
+frame.Size = UDim2.fromOffset(260, 366)
 frame.Position = UDim2.fromOffset(10, 50)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -59,7 +59,7 @@ local logBtn = make("TextButton", 8, 112, 120, 32, "SALIN LOG")
 local updateBtn = make("TextButton", 132, 112, 120, 32, "UPDATE")
 
 local scroll = Instance.new("ScrollingFrame")
-scroll.Position = UDim2.fromOffset(8, 150)
+scroll.Position = UDim2.fromOffset(8, 186)
 scroll.Size = UDim2.fromOffset(244, 172)
 scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
 scroll.CanvasSize = UDim2.new()
@@ -91,6 +91,68 @@ end
 
 local function flatDist(a, b)
     return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+-- ===== kamera dipegang script =====
+local CAM = "RekamKamera"
+local aim, locked, savedType -- aim = CFrame saat putar, locked = offset saat dikunci manual
+
+RunService:BindToRenderStep(CAM, Enum.RenderPriority.Camera.Value + 1, function()
+    local cam = workspace.CurrentCamera
+    local _, root = getChar()
+    local goal
+    if playing and aim then
+        goal = aim
+    elseif locked and root then
+        goal = locked + root.Position
+    end
+    if goal then
+        savedType = savedType or cam.CameraType
+        cam.CameraType = Enum.CameraType.Scriptable
+        cam.CFrame = (playing and cam.CFrame:Lerp(goal, 0.25)) or goal
+    elseif savedType then
+        cam.CameraType = savedType
+        savedType = nil
+    end
+end)
+
+-- kamera di belakang karakter, menghadap titik tujuan
+local function lookToward(target)
+    local _, root = getChar()
+    if not root then return end
+    local dir = Vector3.new(target.X - root.Position.X, 0, target.Z - root.Position.Z)
+    if dir.Magnitude < 3 then return end -- terlalu dekat, pertahankan arah
+    dir = dir.Unit
+    aim = CFrame.lookAt(root.Position - dir * 9 + Vector3.new(0, 4, 0), root.Position + dir * 4 + Vector3.new(0, 1, 0))
+end
+
+-- ===== pintu =====
+local function promptPos(pr)
+    local par = pr.Parent
+    if not par then return end
+    if par:IsA("Attachment") then return par.WorldPosition end
+    if par:IsA("BasePart") then return par.Position end
+    if par:IsA("Model") then return par:GetPivot().Position end
+end
+
+local function nearestDoor()
+    local _, root = getChar()
+    if not root then return end
+    local best, bestPos, bestScore
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled and (d.ObjectText .. d:GetFullName()):lower():find("door") then
+            local pos = promptPos(d)
+            if pos then
+                local off = pos - root.Position
+                -- yang di depan diutamakan
+                local score = off.Magnitude + (off:Dot(root.CFrame.LookVector) < 0 and 6 or 0)
+                if off.Magnitude <= 14 and (not bestScore or score < bestScore) then
+                    best, bestPos, bestScore = d, pos, score
+                end
+            end
+        end
+    end
+    return best, bestPos
 end
 
 -- ===== simpan / muat =====
@@ -130,6 +192,10 @@ local function addFrame(input)
         f.i = input
         f.c = {workspace.CurrentCamera.CFrame:GetComponents()}
         f.tool = tool and tool.Name
+        if input.kind == "key" and input.key == "E" then
+            local door, pos = nearestDoor()
+            if door then f.door = {p = {pos.X, pos.Y, pos.Z}, act = door.ActionText} end
+        end
     end
     rec.frames[#rec.frames + 1] = f
 end
@@ -165,7 +231,7 @@ conns[#conns + 1] = RunService.Heartbeat:Connect(function()
     end
 end)
 
-local IGNORE = {W=true, A=true, S=true, D=true, Space=true, LeftShift=true, Up=true, Down=true, Left=true, Right=true}
+local IGNORE = {None=true, Unknown=true, J=true, W=true, A=true, S=true, D=true, Space=true, LeftShift=true, Up=true, Down=true, Left=true, Right=true}
 
 local function inside(obj, pos)
     local p, s = obj.AbsolutePosition, obj.AbsoluteSize
@@ -267,6 +333,7 @@ end
 local function doInput(f, id)
     local hum, root, char = getChar()
     assert(hum, "karakter mati/hilang")
+    if f.i.kind == "key" and (f.i.key == "None" or f.i.key == "Unknown") then return end
     if f.tool and not char:FindFirstChild(f.tool) then
         local tool = lp.Backpack:FindFirstChild(f.tool)
         assert(tool, "alat tidak ada: " .. f.tool)
@@ -274,19 +341,28 @@ local function doInput(f, id)
         task.wait(0.3)
     end
     if id ~= runId then return end
-    local cam = workspace.CurrentCamera
-    local oldType, oldRotate = cam.CameraType, hum.AutoRotate
+
+    local door, pos
+    if f.door then door, pos = nearestDoor() end
+    local oldRotate = hum.AutoRotate
     hum:MoveTo(root.Position)
     hum.AutoRotate = false
-    cam.CameraType = Enum.CameraType.Scriptable
     local ok, err = pcall(function()
-        root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(f.l[1], 0, f.l[2]))
-        cam.CFrame = CFrame.new(unpack(f.c))
-        task.wait(0.15)
-        press(f.i)
-        task.wait(0.1)
+        local look = door and (pos - root.Position) or Vector3.new(f.l[1], 0, f.l[2])
+        root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(look.X, 0, look.Z))
+        if door then lookToward(pos) else aim = CFrame.new(unpack(f.c)) end
+        task.wait(0.4)
+        if door and door.ActionText ~= f.door.act then
+            log("Pintu sudah " .. (f.door.act == "Open" and "terbuka" or "tertutup") .. ", dilewati")
+        elseif door and fireproximityprompt then
+            fireproximityprompt(door)
+            log("Pintu: " .. f.door.act)
+        else
+            if f.door and not door then log("PERINGATAN: pintu tidak ketemu, tekan E biasa") end
+            press(f.i)
+        end
+        task.wait(0.2)
     end)
-    cam.CameraType = oldType
     hum.AutoRotate = oldRotate
     assert(ok, err)
 end
@@ -294,6 +370,7 @@ end
 local function stopAll()
     runId = runId + 1
     playing = false
+    aim = nil
     stopRecord()
     local hum, root = getChar()
     if hum then hum:MoveTo(root.Position) end
@@ -306,23 +383,36 @@ local function play()
     runId = runId + 1
     local id, step = runId, 0
     local ok, err = pcall(function()
-        goToStart(Vector3.new(unpack(rec.frames[1].p)), id)
+        aim = nil
+        local first = Vector3.new(unpack(rec.frames[1].p))
+        lookToward(first)
+        goToStart(first, id)
         log("Mulai putar")
         local start = os.clock()
         for i, f in ipairs(rec.frames) do
             step = i
             if id ~= runId then return end
+            -- fokus kamera ke aksi berikutnya (pukulan / pintu)
+            for k = i, #rec.frames do
+                local nxt = rec.frames[k]
+                if nxt.i then
+                    lookToward(Vector3.new(unpack(nxt.door and nxt.door.p or nxt.p)))
+                    break
+                end
+                if k == #rec.frames then lookToward(Vector3.new(unpack(nxt.p))) end
+            end
             moveTo(Vector3.new(unpack(f.p)), f.i and 1.5 or 2.5, id, f.j)
             -- ikuti jeda asli rekaman (mis. menunggu di satu tempat)
             while id == runId and os.clock() - start < f.t do task.wait() end
             if id == runId and f.i then
                 doInput(f, id)
-                log("Pukul di titik " .. i)
+                log("Aksi di titik " .. i)
             end
         end
     end)
     if id == runId then
         playing = false
+        aim = nil
         if ok then
             log("SELESAI: rekaman diputar sampai akhir")
         else
@@ -333,9 +423,23 @@ end
 
 local function cleanup()
     stopAll()
+    RunService:UnbindFromRenderStep(CAM)
+    if savedType then workspace.CurrentCamera.CameraType = savedType end
     for _, c in ipairs(conns) do c:Disconnect() end
     gui:Destroy()
 end
+
+local lockBtn = make("TextButton", 8, 148, 244, 32, "KUNCI KAMERA: MATI")
+lockBtn.Activated:Connect(function()
+    local _, root = getChar()
+    if locked then
+        locked = nil
+    elseif root then
+        local cam = workspace.CurrentCamera.CFrame
+        locked = cam - root.Position
+    end
+    lockBtn.Text = "KUNCI KAMERA: " .. (locked and "HIDUP" or "MATI")
+end)
 
 recBtn.Activated:Connect(function()
     if recording then stopRecord() return end
