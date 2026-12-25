@@ -1,4 +1,4 @@
-local VERSION = "v2.5"
+local VERSION = "v2.6"
 -- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
 local FILE = "rekaman-jalan.json"
@@ -451,74 +451,85 @@ local function goToStart(target, id)
     moveTo(target, 1.5, id)
 end
 
--- potret keadaan pintu, supaya tahu benar-benar berubah atau tidak
-local function snapshot(p)
-    local parts = {p.ActionText, tostring(p.Enabled)}
-    local node = p.Parent
-    local model = node and node:FindFirstAncestorOfClass("Model")
-    if model and model ~= workspace and model:GetExtentsSize().Magnitude < 30 then node = model end
-    if node then
-        local list = node:GetDescendants()
-        list[#list + 1] = node
-        for _, d in ipairs(list) do
-            if d:IsA("BasePart") then
-                local v = d.Position + d.CFrame.LookVector
-                parts[#parts + 1] = string.format("%.0f,%.0f,%.0f,%s", v.X, v.Y, v.Z, tostring(d.CanCollide))
-            end
-        end
-    end
-    return table.concat(parts, ";")
-end
-
+-- Struktur pintu di game ini:
+--   Door.DoorPrompt      "Open"/"Close", tekan 1x
+--   Door.Knob.LockPrompt "Pick Lock", tahan 2.5 detik (aktif hanya kalau terkunci)
 local tried = {}
 
-local function openDoor(door, id)
-    tried[door] = os.clock()
-    local _, root = getChar()
-    if root then getChar():MoveTo(root.Position) end
-    local before = snapshot(door)
-    local hold = math.max(door.HoldDuration, 3) + 0.5
-    local function direct(seconds)
-        door:InputHoldBegin()
-        task.wait(seconds)
-        door:InputHoldEnd()
-    end
-    local function key(seconds)
-        local vim = game:GetService("VirtualInputManager")
-        vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-        task.wait(seconds)
-        vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-    end
-    local tap = door.HoldDuration + 0.15
+local function doorParts(prompt)
+    local model = prompt:FindFirstAncestor("Door") or prompt:FindFirstAncestorOfClass("Model")
+    if not model then return end
+    return model, model:FindFirstChild("DoorPrompt", true), model:FindFirstChild("LockPrompt", true)
+end
+
+local function usePrompt(p, done, id)
+    local seconds = p.HoldDuration + 0.3
     local tries = {
-        {"tekan prompt 1x", function() direct(tap) end},
-        {"fireproximityprompt", function() fireproximityprompt(door) end},
-        {"tombol E 1x", function() key(tap) end},
-        {"tahan prompt", function() direct(hold) end},
-        {"tahan tombol E", function() key(hold) end},
+        {"prompt langsung", function()
+            p:InputHoldBegin()
+            task.wait(seconds)
+            p:InputHoldEnd()
+        end},
+        {"tombol E", function()
+            local vim = game:GetService("VirtualInputManager")
+            vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+            task.wait(seconds)
+            vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+        end},
+        {"fireproximityprompt", function() fireproximityprompt(p) end},
     }
     for _, try in ipairs(tries) do
-        if id ~= runId then return end
-        log("Pintu: " .. try[1])
+        if id ~= runId then return false end
+        log(p.ActionText .. ": " .. try[1])
         local ok, err = pcall(try[2])
         if not ok then log("ERROR " .. try[1] .. ": " .. tostring(err)) end
-        task.wait(1.2)
-        if not door.Parent or snapshot(door) ~= before then
-            tried[door] = os.clock()
-            log("Berhasil terbuka lewat: " .. try[1])
-            return
+        local untilTime = os.clock() + 1.5
+        while os.clock() < untilTime do
+            if done() then return true end
+            task.wait(0.1)
         end
-        log(fired[door] and "Diterima game tapi pintu tidak berubah (terkunci?)" or "Belum diterima game")
     end
-    error("pintu tidak mau terbuka: " .. info(door))
+    return false
+end
+
+-- buka kunci dulu kalau ada, baru buka pintunya
+local function openDoor(prompt, id)
+    local model, door, lock = doorParts(prompt)
+    assert(model, "model pintu tidak ketemu: " .. info(prompt))
+    local hum, root = getChar()
+    assert(hum, "karakter mati/hilang")
+    hum:MoveTo(root.Position)
+    tried[model] = os.clock()
+
+    if lock and lock.Enabled then
+        log("Pintu terkunci, membuka kunci...")
+        local ok = usePrompt(lock, function() return not lock.Parent or not lock.Enabled end, id)
+        if id ~= runId then return end
+        assert(ok, "kunci tidak mau terbuka: " .. info(lock))
+        log("Kunci terbuka")
+        task.wait(0.5)
+    end
+    if door and door.ActionText == "Open" then
+        local ok = usePrompt(door, function() return door.ActionText == "Close" end, id)
+        if id ~= runId then return end
+        assert(ok, "pintu tidak mau terbuka: " .. info(door))
+    end
+    tried[model] = os.clock()
+    log("Pintu sudah terbuka")
 end
 
 autoDoor = function(id)
     if not playing then return false end
-    local p = shownPrompt(true)
-    if not p or p.ActionText ~= "Open" or os.clock() - (tried[p] or -20) < 10 then return false end
-    openDoor(p, id)
-    return true
+    for p in pairs(shown) do
+        if p.Parent and p.Enabled and (p.ActionText == "Open" or p.ActionText == "Pick Lock") and isDoor(p) then
+            local model = doorParts(p)
+            if model and os.clock() - (tried[model] or -20) >= 10 then
+                openDoor(p, id)
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function doInput(f, id)
@@ -538,11 +549,14 @@ local function doInput(f, id)
         -- pakai prompt yang sedang tampil, kalau tidak ada cari yang terdekat
         local door = shownPrompt(true) or (f.door and nearestDoor(Vector3.new(unpack(f.door.p))))
         if door and isDoor(door) then
-            local want = f.door and f.door.act or "Open"
-            if door.ActionText == want and os.clock() - (tried[door] or -20) >= 10 then
-                openDoor(door, id)
+            local model, main = doorParts(door)
+            if f.door and f.door.act == "Close" then
+                if main and main.ActionText == "Close" then
+                    tried[model] = os.clock()
+                    usePrompt(main, function() return main.ActionText == "Open" end, id)
+                end
             else
-                log("Pintu sudah ditangani, E dilewati")
+                openDoor(door, id)
             end
             return
         end
