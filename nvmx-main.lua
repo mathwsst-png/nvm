@@ -1,718 +1,428 @@
-local VERSION = "v2.6"
--- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
-local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
-local FILE = "rekaman-jalan.json"
-
+local VERSION = "v1.8"
+-- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-local HttpService = game:GetService("HttpService")
-local GuiService = game:GetService("GuiService")
-local PathfindingService = game:GetService("PathfindingService")
 local lp = Players.LocalPlayer
+local PATTERNS = {"helicopterkey", "helikey"}
+local GREEN = Color3.fromRGB(0, 255, 0)
 
-local rec -- {place=, frames={}}
-local recording, playing = false, false
-local runId, recStart = 0, 0
-local conns, began, logs = {}, {}, {}
+local function norm(v)
+    return (tostring(v):lower():gsub("[%s_%-%.]", ""))
+end
+
+local function match(v)
+    local n = norm(v)
+    for _, p in ipairs(PATTERNS) do
+        if n:find(p, 1, true) then return true end
+    end
+    return false
+end
+
+-- cocok lewat nama, atribut, value, atau teks prompt/label
+local function isKey(d)
+    if match(d.Name) then return true end
+    for k, v in pairs(d:GetAttributes()) do
+        -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
+        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
+    end
+    if d:IsA("StringValue") then return match(d.Value) end
+    if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
+    if d:IsA("TextLabel") then return match(d.Text) end
+    return false
+end
+
+-- minta server mengirim map di sekitar Police Station (kalau StreamingEnabled)
+local function loadArea()
+    local town = workspace:FindFirstChild("Town")
+    local station = town and town:FindFirstChild("PoliceStation")
+    if not station then
+        warn("[HeliKey] Workspace.Town.PoliceStation belum ada")
+        return
+    end
+    local center = station:GetPivot().Position
+    for _, x in ipairs({0, -60, 60}) do
+        for _, z in ipairs({0, -60, 60}) do
+            pcall(function()
+                lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
+            end)
+        end
+    end
+end
+
+local found, results = {}, {}
 
 -- ===== UI =====
 local parent
 pcall(function() parent = gethui() end)
 parent = parent or lp:WaitForChild("PlayerGui")
-local old = parent:FindFirstChild("RekamGui")
+local old = parent:FindFirstChild("HeliKeyGui")
 if old then old:Destroy() end
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "RekamGui"
+gui.Name = "HeliKeyGui"
 gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(260, 404)
-frame.Position = UDim2.fromOffset(10, 50)
+frame.Size = UDim2.fromOffset(320, 400)
+frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
 frame.Draggable = true
 frame.Parent = gui
 
-local function make(class, x, y, w, h, text, to)
+local function make(class, x, y, w, h, text)
     local o = Instance.new(class)
     o.Position = UDim2.fromOffset(x, y)
     o.Size = UDim2.fromOffset(w, h)
     o.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
     o.TextColor3 = Color3.new(1, 1, 1)
     o.Font = Enum.Font.SourceSans
-    o.TextSize = 15
+    o.TextSize = 16
     o.Text = text
-    o.Parent = to or frame
+    o.Parent = frame
     return o
 end
 
-make("TextLabel", 8, 8, 212, 26, "Rekam Jalan + Pukul " .. VERSION)
-local closeBtn = make("TextButton", 224, 8, 28, 26, "X")
-local recBtn = make("TextButton", 8, 40, 120, 32, "REKAM")
-local playBtn = make("TextButton", 132, 40, 120, 32, "PUTAR")
-local stopBtn = make("TextButton", 8, 76, 120, 32, "STOP")
-local delBtn = make("TextButton", 132, 76, 120, 32, "HAPUS REKAMAN")
-local logBtn = make("TextButton", 8, 112, 120, 32, "SALIN LOG")
-local updateBtn = make("TextButton", 132, 112, 120, 32, "UPDATE")
+make("TextLabel", 8, 8, 270, 26, "Scan Helicopter Keys " .. VERSION)
+local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
+local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
+local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
+local status = make("TextLabel", 8, 78, 304, 22, "Siap")
 
 local scroll = Instance.new("ScrollingFrame")
-scroll.Position = UDim2.fromOffset(8, 224)
-scroll.Size = UDim2.fromOffset(244, 172)
+scroll.Position = UDim2.fromOffset(8, 104)
+scroll.Size = UDim2.fromOffset(304, 138)
+
 scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
 scroll.CanvasSize = UDim2.new()
 scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 scroll.Parent = frame
 
-local logLabel = make("TextLabel", 0, 0, 232, 0, "", scroll)
-logLabel.AutomaticSize = Enum.AutomaticSize.Y
-logLabel.BackgroundTransparency = 1
-logLabel.TextWrapped = true
-logLabel.TextXAlignment = Enum.TextXAlignment.Left
-logLabel.TextYAlignment = Enum.TextYAlignment.Top
-logLabel.TextSize = 14
+local list = make("TextLabel", 0, 0, 290, 0, "")
+list.Parent = scroll
+list.AutomaticSize = Enum.AutomaticSize.Y
+list.BackgroundTransparency = 1
+list.TextWrapped = true
+list.TextXAlignment = Enum.TextXAlignment.Left
+list.TextYAlignment = Enum.TextYAlignment.Top
 
-local function log(msg)
-    logs[#logs + 1] = os.date("%H:%M:%S") .. " " .. msg
-    if #logs > 100 then table.remove(logs, 1) end
-    logLabel.Text = table.concat(logs, "\n")
-    print("[Rekam] " .. msg)
-    task.defer(function() scroll.CanvasPosition = Vector2.new(0, 1e6) end)
+local function report()
+    if #results == 0 then return "[HeliKey] Belum ketemu" end
+    return table.concat(results, "\n")
 end
 
-local function getChar()
-    local char = lp.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if hum and root and hum.Health > 0 then return hum, root, char end
+local function copy()
+    local ok = pcall(function() (setclipboard or toclipboard)(report()) end)
+    status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
 end
 
-local function flatDist(a, b)
-    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+local function reason(d)
+    local why
+    if match(d.Name) then why = "nama"
+    else
+        for k, v in pairs(d:GetAttributes()) do
+            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
+        end
+    end
+    if not why then
+        if d:IsA("StringValue") then why = "value=" .. d.Value
+        elseif d:IsA("ProximityPrompt") then why = "prompt=" .. d.ObjectText .. " " .. d.ActionText
+        elseif d:IsA("TextLabel") then why = "teks=" .. d.Text end
+    end
+    return d.ClassName .. " " .. d:GetFullName() .. " (" .. tostring(why) .. ")"
 end
 
-local waitBtn = make("TextButton", 8, 186, 160, 32, "TITIK TUNGGU POLISI")
-local distBox = make("TextBox", 172, 186, 80, 32, "15")
-distBox.ClearTextOnFocus = false
+local function mark(d)
+    -- cari objek 3D terdekat yang bisa diberi outline
+    local obj = d
+    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) do
+        obj = obj.Parent
+    end
+    if not obj or obj == workspace or found[obj] then return end
+    found[obj] = true
 
--- ===== polisi (NPC) =====
-local POLICE = {"police", "cop", "officer", "swat", "sheriff", "guard"}
-local npcCache, npcTime = {}, 0
+    local h = Instance.new("Highlight")
+    h.Name = "KeyOutline"
+    h.FillColor = Color3.fromRGB(255, 0, 255)
+    h.FillTransparency = 0.2
+    h.OutlineColor = Color3.fromRGB(255, 255, 0)
+    h.OutlineTransparency = 0
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Adornee = obj
+    h.Parent = obj
 
-local function safeDist()
-    return math.clamp(tonumber(distBox.Text) or 15, 5, 60)
+    -- label besar + jarak, terlihat tembus tembok
+    local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+    if part then
+        local tag = Instance.new("BillboardGui")
+        tag.Name = "KeyTag"
+        tag.Adornee = part
+        tag.Size = UDim2.fromOffset(190, 34)
+        tag.StudsOffsetWorldSpace = Vector3.new(0, 2, 0)
+        tag.AlwaysOnTop = true
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.fromScale(1, 1)
+        text.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+        text.TextColor3 = Color3.new(0, 0, 0)
+        text.Font = Enum.Font.SourceSansBold
+        text.TextSize = 22
+        text.Text = "KUNCI HELI"
+        text.Parent = tag
+        tag.Parent = h
+        task.spawn(function()
+            while tag.Parent and part.Parent do
+                local char = lp.Character
+                if char then
+                    local dist = (part.Position - char:GetPivot().Position).Magnitude
+                    text.Text = string.format("KUNCI HELI | %d stud", dist)
+                end
+                task.wait(0.3)
+            end
+        end)
+    end
+
+    local owner = "item"
+    local m = obj
+    while m and m ~= workspace do
+        if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
+            owner = Players:GetPlayerFromCharacter(m) and "dipegang player" or ("di NPC " .. m.Name)
+            break
+        end
+        m = m.Parent
+    end
+    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
+    results[#results + 1] = line
+    list.Text = report()
+    print(line)
 end
 
-local function police()
-    if os.clock() - npcTime > 1 then
-        npcTime, npcCache = os.clock(), {}
+local busy = false
+local function scan()
+    if busy then return end
+    busy = true
+    status.Text = "Scanning..."
+    pcall(function()
+        loadArea()
         for _, d in ipairs(workspace:GetDescendants()) do
-            if d:IsA("Humanoid") and d.Health > 0 and not Players:GetPlayerFromCharacter(d.Parent) then
-                local name = (d.Parent:GetFullName() .. " " .. d.DisplayName):lower():gsub("^workspace%.", "")
-                for _, p in ipairs(POLICE) do
-                    if name:find("%f[%a]" .. p) or (p == "police" and d.Parent.Name:lower():find(p)) then
-                        npcCache[#npcCache + 1] = d.Parent
-                        break
-                    end
-                end
-            end
+            pcall(function()
+                if isKey(d) then mark(d) end
+            end)
         end
-    end
-    return npcCache
+    end)
+    list.Text = report()
+    copy()
+    busy = false
 end
 
-local function nearestPolice(pos)
-    local best, bestDist = nil, math.huge
-    for _, m in ipairs(police()) do
-        if m.Parent then
-            local p = m:GetPivot().Position
-            local d = (p - pos).Magnitude
-            if d < bestDist then best, bestDist = p, d end
+-- yang ter-load belakangan ikut ditandai dan disalin
+local conn = workspace.DescendantAdded:Connect(function(d)
+    task.wait(0.5)
+    pcall(function()
+        if isKey(d) then
+            local before = #results
+            mark(d)
+            if #results > before then copy() end
         end
-    end
-    return best, bestDist
-end
-
--- tunggu polisi muncul, lalu semua menjauh dari pintu masuk
-local function waitPolice(door, id)
-    local started, clear, seen, lastLog = os.clock(), nil, false, 0
-    log("Menunggu polisi keluar...")
-    while id == runId do
-        local _, dist = nearestPolice(door)
-        if dist <= 60 then seen = true end
-        if seen and dist > safeDist() then
-            clear = clear or os.clock()
-            if os.clock() - clear >= 4 then log("Pintu aman, masuk") return end
-        else
-            clear = nil
-        end
-        if os.clock() - lastLog > 3 then
-            lastLog = os.clock()
-            log(string.format("Polisi: %d, terdekat ke pintu: %s", #police(),
-                dist == math.huge and "-" or math.floor(dist) .. " stud"))
-        end
-        if not seen and os.clock() - started > 30 then
-            for _, d in ipairs(workspace:GetDescendants()) do
-                if d:IsA("Humanoid") and not Players:GetPlayerFromCharacter(d.Parent) then log("NPC ada: " .. d.Parent:GetFullName()) end
-            end
-            error("polisi tidak terdeteksi, kirim log ini")
-        end
-        assert(os.clock() - started < 90, "pintu belum aman setelah 90 detik")
-        task.wait(0.2)
-    end
-end
-
--- ===== kamera dipegang script =====
-local CAM = "RekamKamera"
-local aim, locked, savedType -- aim = CFrame saat putar, locked = offset saat dikunci manual
-
-RunService:BindToRenderStep(CAM, Enum.RenderPriority.Camera.Value + 1, function()
-    local cam = workspace.CurrentCamera
-    local _, root = getChar()
-    local goal
-    if playing and aim then
-        goal = aim
-    elseif locked and root then
-        goal = locked + root.Position
-    end
-    if goal then
-        savedType = savedType or cam.CameraType
-        cam.CameraType = Enum.CameraType.Scriptable
-        cam.CFrame = (playing and cam.CFrame:Lerp(goal, 0.25)) or goal
-    elseif savedType then
-        cam.CameraType = savedType
-        savedType = nil
-    end
+    end)
 end)
 
--- kamera di belakang karakter, menghadap titik tujuan
-local function lookToward(target)
-    local _, root = getChar()
-    if not root then return end
-    local dir = Vector3.new(target.X - root.Position.X, 0, target.Z - root.Position.Z)
-    if dir.Magnitude < 3 then return end -- terlalu dekat, pertahankan arah
-    dir = dir.Unit
-    aim = CFrame.lookAt(root.Position - dir * 9 + Vector3.new(0, 4, 0), root.Position + dir * 4 + Vector3.new(0, 1, 0))
+-- ===== semua tool: daftar, outline, label posisi =====
+local toolsBtn = make("TextButton", 8, 248, 304, 32, "SCAN TOOLS")
+local marks = {}
+-- BillboardGui tidak tampil kalau ditaruh di dalam ScreenGui, jadi pakai folder sendiri
+local oldFolder = parent:FindFirstChild("HeliKeyMarks")
+if oldFolder then oldFolder:Destroy() end
+local folder = Instance.new("Folder")
+folder.Name = "HeliKeyMarks"
+folder.Parent = parent
+
+local function clearTools()
+    for _, o in ipairs(marks) do o:Destroy() end
+    marks = {}
 end
 
--- ===== pintu =====
-local function promptPos(pr)
-    local par = pr.Parent
-    if not par then return end
-    if par:IsA("Attachment") then return par.WorldPosition end
-    if par:IsA("BasePart") then return par.Position end
-    if par:IsA("Model") then return par:GetPivot().Position end
+local function isTool(d)
+    if d:IsA("Tool") then return true end
+    local par = d.Parent
+    if not par or not (d:IsA("Model") or d:IsA("BasePart")) then return false end
+    local n = norm(par.Name)
+    return n == "tool" or n == "tools"
 end
 
-local function nearestDoor(wanted)
-    local _, root = getChar()
-    if not root then return end
-    local best, bestPos, bestScore
+local function isLoot(d)
+    if d:IsA("Tool") then return true end
+    if not d:IsA("Model") or d:FindFirstChildOfClass("Humanoid") then return false end
+    if d:FindFirstAncestorOfClass("Model") and d:FindFirstAncestorOfClass("Model"):FindFirstChildOfClass("Humanoid") then
+        return false
+    end
+    local size = d:GetExtentsSize()
+    if math.max(size.X, size.Y, size.Z) > 8 then return false end
+    if d:FindFirstChildWhichIsA("ProximityPrompt", true) or d:FindFirstChildWhichIsA("ClickDetector", true)
+        or d:FindFirstChild("DragDetector", true) or next(d:GetAttributes()) then
+        return true
+    end
+    local p = d:FindFirstChildWhichIsA("BasePart", true)
+    return p ~= nil and not p.Anchored
+end
+
+-- semua objek kecil di sekitar karakter, tanpa syarat prompt/atribut/anchored
+local function nearby(center, radius)
+    local out, seen = {}, {}
+    local function small(size) return math.max(size.X, size.Y, size.Z) <= 8 end
     for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("ProximityPrompt") and d.Enabled and d.KeyboardKeyCode == Enum.KeyCode.E then
-            local pos = promptPos(d)
-            if pos then
-                local off = pos - root.Position
-                if off.Magnitude <= d.MaxActivationDistance + 4 then
-                    local score = wanted and (pos - wanted).Magnitude
-                        or off.Magnitude + (off:Dot(root.CFrame.LookVector) < 0 and 8 or 0)
-                    if not bestScore or score < bestScore then
-                        best, bestPos, bestScore = d, pos, score
-                    end
+        if d:IsA("BasePart") and not d:IsA("Terrain") and (d.Position - center).Magnitude <= radius then
+            local obj, p = d, d.Parent
+            while not obj:IsA("Tool") and p and p ~= workspace do
+                if p:IsA("Tool") then
+                    obj = p
+                elseif p:IsA("Model") then
+                    if not small(p:GetExtentsSize()) then break end
+                    obj = p
                 end
+                p = p.Parent
+            end
+            local skip = seen[obj] or (obj:IsA("BasePart") and not small(obj.Size))
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl.Character and (obj == pl.Character or obj:IsDescendantOf(pl.Character)) then skip = true end
+            end
+            if not skip then
+                seen[obj] = true
+                out[#out + 1] = obj
             end
         end
     end
-    return best, bestPos
+    return out
 end
 
--- ===== pantau ProximityPrompt =====
-local PPS = game:GetService("ProximityPromptService")
-local shown, fired, seenAt = {}, {}, {}
-local autoDoor -- diisi di bawah
-
-local function info(p)
-    return string.format("%s | %s/%s | key=%s hold=%.1f jarak=%.0f lihat=%s style=%s",
-        p:GetFullName(), p.ObjectText, p.ActionText, p.KeyboardKeyCode.Name, p.HoldDuration,
-        p.MaxActivationDistance, tostring(p.RequiresLineOfSight), p.Style.Name)
-end
-
-conns[#conns + 1] = PPS.PromptShown:Connect(function(p)
-    shown[p] = true
-    if os.clock() - (seenAt[p] or -10) > 5 then
-        seenAt[p] = os.clock()
-        log("MUNCUL " .. info(p))
-    end
-end)
-conns[#conns + 1] = PPS.PromptHidden:Connect(function(p) shown[p] = nil end)
-conns[#conns + 1] = PPS.PromptButtonHoldBegan:Connect(function(p)
-    log("MULAI TAHAN " .. p.ObjectText .. "/" .. p.ActionText)
-end)
-conns[#conns + 1] = PPS.PromptTriggered:Connect(function(p)
-    fired[p] = os.clock()
-    log("DITERIMA " .. p.ObjectText .. "/" .. p.ActionText)
-    task.delay(1, function()
-        if p.Parent then log("SETELAH 1 dtk: " .. p.ActionText .. " aktif=" .. tostring(p.Enabled)) end
-    end)
-end)
-
-local function isDoor(p)
-    return (p.ObjectText .. p:GetFullName()):lower():find("door") ~= nil
-end
-
-local function shownPrompt(doorOnly)
-    for p in pairs(shown) do
-        if p.Parent and p.Enabled and (not doorOnly or isDoor(p)) then return p end
-    end
-end
-
--- ===== simpan / muat =====
-local function save()
-    local ok, err = pcall(function() writefile(FILE, HttpService:JSONEncode(rec)) end)
-    log(ok and ("Tersimpan ke " .. FILE) or ("ERROR simpan: " .. tostring(err)))
-end
-
-local function load()
-    local ok, data = pcall(function()
-        if not isfile(FILE) then return nil end
-        return HttpService:JSONDecode(readfile(FILE))
-    end)
-    if not ok then log("ERROR muat: " .. tostring(data)) return end
-    if data and data.frames then
-        rec = data
-        log("Rekaman dimuat: " .. #rec.frames .. " titik")
-        if rec.place ~= game.PlaceId then log("PERINGATAN: rekaman dari map lain") end
-    else
-        log("Belum ada rekaman tersimpan")
-    end
-end
-
--- ===== rekam =====
-local function addFrame(input)
-    local hum, root, char = getChar()
-    if not root then return end
-    local tool = char:FindFirstChildOfClass("Tool")
-    local p, look = root.Position, root.CFrame.LookVector
-    local f = {
-        t = os.clock() - recStart,
-        p = {p.X, p.Y, p.Z},
-        l = {look.X, look.Z},
-        j = hum:GetState() == Enum.HumanoidStateType.Jumping or nil,
-    }
-    if input then
-        f.i = input
-        f.c = {workspace.CurrentCamera.CFrame:GetComponents()}
-        f.tool = tool and tool.Name
-        if input.kind == "key" and input.key == "E" then
-            local door, pos = nearestDoor()
-            if door then f.door = {p = {pos.X, pos.Y, pos.Z}, act = door.ActionText} end
-        end
-    end
-    rec.frames[#rec.frames + 1] = f
-end
-
-local function stopRecord()
-    if not recording then return end
-    addFrame()
-    recording = false
-    recBtn.Text = "REKAM"
-    local hits = 0
-    for _, f in ipairs(rec.frames) do
-        if f.i then hits = hits + 1 end
-    end
-    log(string.format("Rekam selesai: %d titik, %d pukulan, %.1f detik",
-        #rec.frames, hits, rec.frames[#rec.frames] and rec.frames[#rec.frames].t or 0))
-    save()
-end
-
-local lastSample = 0
-conns[#conns + 1] = RunService.Heartbeat:Connect(function()
-    if not recording or os.clock() - lastSample < 0.1 then return end
-    lastSample = os.clock()
-    local hum, root = getChar()
-    if not root then
-        log("ERROR: karakter mati/hilang saat merekam")
-        stopRecord()
-        return
-    end
-    local last = rec.frames[#rec.frames]
-    local jumping = hum:GetState() == Enum.HumanoidStateType.Jumping
-    if not last or (root.Position - Vector3.new(unpack(last.p))).Magnitude > 1.5 or (jumping and not last.j) then
-        addFrame()
-    end
-end)
-
-local IGNORE = {None=true, Unknown=true, J=true, W=true, A=true, S=true, D=true, Space=true, LeftShift=true, Up=true, Down=true, Left=true, Right=true}
-
-local function inside(obj, pos)
-    local p, s = obj.AbsolutePosition, obj.AbsoluteSize
-    return pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
-end
-
-local function onJumpButton(pos)
-    local touch = lp.PlayerGui:FindFirstChild("TouchGui")
-    local jump = touch and touch:FindFirstChild("JumpButton", true)
-    return jump ~= nil and inside(jump, pos)
-end
-
-conns[#conns + 1] = UIS.InputBegan:Connect(function(input, processed)
-    if not recording then return end
-    local t = input.UserInputType
-    if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-        began[input] = {x = input.Position.X, y = input.Position.Y, time = os.clock()}
-    elseif t == Enum.UserInputType.Keyboard and not processed and not IGNORE[input.KeyCode.Name] then
-        addFrame({kind = "key", key = input.KeyCode.Name})
-        log("Terekam tombol " .. input.KeyCode.Name)
-    end
-end)
-
--- hanya ketukan singkat (geser kamera / joystick / lompat diabaikan)
-conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
-    local b = began[input]
-    began[input] = nil
-    if not (recording and b) then return end
-    local pos = Vector2.new(b.x, b.y)
-    local moved = (Vector2.new(input.Position.X, input.Position.Y) - pos).Magnitude
-    if inside(frame, pos) or onJumpButton(pos) or os.clock() - b.time > 0.4 or moved > 12 then return end
-    local kind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
-    addFrame({kind = kind, x = b.x, y = b.y})
-    log("Terekam pukulan")
-end)
-
--- ===== putar =====
-local function press(data)
+local function scanTools(filter, title, onlyStation, radius)
+    if busy then return end
+    busy = true
+    status.Text = "Scanning " .. title .. "..."
     local ok, err = pcall(function()
-        local vim = game:GetService("VirtualInputManager")
-        if data.kind == "key" then
-            vim:SendKeyEvent(true, Enum.KeyCode[data.key], false, game)
-            task.wait(0.05)
-            vim:SendKeyEvent(false, Enum.KeyCode[data.key], false, game)
-            return
+        loadArea()
+        clearTools()
+        local char = lp.Character
+        local me = char and char:GetPivot().Position
+        local tools = {}
+        local boxCF, boxSize
+        if onlyStation then
+            local town = workspace:FindFirstChild("Town")
+            local station = town and town:FindFirstChild("PoliceStation")
+            assert(station, "PoliceStation belum ada")
+            boxCF, boxSize = station:GetBoundingBox()
         end
-        local p = Vector2.new(data.x, data.y) + GuiService:GetGuiInset()
-        if data.kind == "touch" then
-            vim:SendTouchEvent(7, 0, p.X, p.Y)
-            task.wait(0.05)
-            vim:SendTouchEvent(7, 2, p.X, p.Y)
-        else
-            vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
-            task.wait(0.05)
-            vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+        local function inStation(pos)
+            if not boxCF then return true end
+            local r = boxCF:PointToObjectSpace(pos)
+            -- margin 10 stud, ke atas lebih longgar untuk atap
+            return math.abs(r.X) <= boxSize.X / 2 + 10 and math.abs(r.Z) <= boxSize.Z / 2 + 10
+                and math.abs(r.Y) <= boxSize.Y / 2 + 30
         end
+        assert(not radius or me, "karakter belum ada")
+        for _, d in ipairs(radius and nearby(me, radius) or workspace:GetDescendants()) do
+            if filter(d) and not (char and d:IsDescendantOf(char)) then
+                local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
+                if inStation(pos) then tools[#tools + 1] = {inst = d, pos = pos, dist = me and (pos - me).Magnitude or 0} end
+            end
+        end
+        table.sort(tools, function(a, b) return a.dist < b.dist end)
+
+        local lines = {"[" .. title .. "] total: " .. #tools}
+        -- ringkasan nama dulu supaya item yang jarang gampang terlihat
+        local counts, names = {}, {}
+        for _, t in ipairs(tools) do
+            local n = t.inst.Name
+            if not counts[n] then counts[n] = 0; names[#names + 1] = n end
+            counts[n] = counts[n] + 1
+        end
+        table.sort(names, function(a, b) return counts[a] < counts[b] end)
+        for _, n in ipairs(names) do lines[#lines + 1] = n .. " x" .. counts[n] end
+        lines[#lines + 1] = "---"
+        for i, t in ipairs(tools) do
+            lines[#lines + 1] = string.format("%d. %s | %d stud | (%d, %d, %d) | %s",
+                i, t.inst.Name, t.dist, t.pos.X, t.pos.Y, t.pos.Z, t.inst:GetFullName())
+
+            -- Roblox membatasi Highlight, jadi hanya 30 terdekat yang di-outline
+            if i <= 30 then
+                local h = Instance.new("Highlight")
+                h.Name = "ToolOutline"
+                h.Adornee = t.inst
+                h.FillTransparency = 1
+                h.OutlineColor = GREEN
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Parent = folder
+                marks[#marks + 1] = h
+            end
+
+            if i > 80 then continue end
+            local tag = Instance.new("BillboardGui")
+            tag.Adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
+            tag.Size = UDim2.fromOffset(150, 20)
+            tag.AlwaysOnTop = true
+            tag.Parent = folder
+            local text = Instance.new("TextLabel")
+            text.Size = UDim2.fromScale(1, 1)
+            text.BackgroundTransparency = 1
+            text.TextColor3 = GREEN
+            text.TextStrokeTransparency = 0
+            text.TextSize = 14
+            text.Text = i .. ". " .. t.inst.Name
+            text.Parent = tag
+            marks[#marks + 1] = tag
+        end
+
+        local out = table.concat(lines, "\n")
+        list.Text = out
+        print(out)
+        local copied = pcall(function() (setclipboard or toclipboard)(out) end)
+        status.Text = title .. ": " .. #tools .. (copied and " | tersalin" or " | clipboard tidak didukung")
     end)
-    if not ok then
-        local _, _, char = getChar()
-        local tool = char and char:FindFirstChildOfClass("Tool")
-        assert(tool, "input tidak didukung: " .. tostring(err))
-        tool:Activate()
-    end
+    if not ok then status.Text = "Error: " .. tostring(err) end
+    busy = false
 end
 
-local function moveTo(target, tol, id, jump)
-    local hum, root = getChar()
-    assert(hum, "karakter mati/hilang")
-    local started = os.clock()
-    if jump then hum.Jump = true end
-    while flatDist(root.Position, target) > tol do
-        if id ~= runId then return end
-        assert(hum.Health > 0 and root.Parent, "karakter mati/hilang")
-        if autoDoor and autoDoor(id) then started = os.clock() end
-        local cop, dist = nearestPolice(root.Position)
-        if cop and dist < safeDist() * 0.7 then
-            local away = Vector3.new(root.Position.X - cop.X, 0, root.Position.Z - cop.Z)
-            if away.Magnitude > 0.1 then hum:MoveTo(root.Position + away.Unit * 6) end
-            started = os.clock()
-        else
-            hum:MoveTo(target)
-        end
-        if os.clock() - started > 2 then hum.Jump = true end
-        assert(os.clock() - started < 8, "tersangkut")
-        task.wait()
-    end
-end
-
-local function goToStart(target, id)
-    local _, root = getChar()
-    assert(root, "karakter belum siap")
-    if flatDist(root.Position, target) <= 2 then return end
-    log("Menuju titik awal...")
-    local path = PathfindingService:CreatePath({AgentRadius = 2, AgentHeight = 5, AgentCanJump = true})
-    local ok = pcall(function() path:ComputeAsync(root.Position, target) end)
-    if ok and path.Status == Enum.PathStatus.Success then
-        for _, wp in ipairs(path:GetWaypoints()) do
-            if id ~= runId then return end
-            moveTo(wp.Position, 3, id, wp.Action == Enum.PathWaypointAction.Jump)
-        end
-    else
-        log("Jalur otomatis tidak ketemu, jalan lurus")
-    end
-    moveTo(target, 1.5, id)
-end
-
--- Struktur pintu di game ini:
---   Door.DoorPrompt      "Open"/"Close", tekan 1x
---   Door.Knob.LockPrompt "Pick Lock", tahan 2.5 detik (aktif hanya kalau terkunci)
-local tried = {}
-
-local function doorParts(prompt)
-    local model = prompt:FindFirstAncestor("Door") or prompt:FindFirstAncestorOfClass("Model")
-    if not model then return end
-    return model, model:FindFirstChild("DoorPrompt", true), model:FindFirstChild("LockPrompt", true)
-end
-
-local function usePrompt(p, done, id)
-    local seconds = p.HoldDuration + 0.3
-    local tries = {
-        {"prompt langsung", function()
-            p:InputHoldBegin()
-            task.wait(seconds)
-            p:InputHoldEnd()
-        end},
-        {"tombol E", function()
-            local vim = game:GetService("VirtualInputManager")
-            vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-            task.wait(seconds)
-            vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-        end},
-        {"fireproximityprompt", function() fireproximityprompt(p) end},
-    }
-    for _, try in ipairs(tries) do
-        if id ~= runId then return false end
-        log(p.ActionText .. ": " .. try[1])
-        local ok, err = pcall(try[2])
-        if not ok then log("ERROR " .. try[1] .. ": " .. tostring(err)) end
-        local untilTime = os.clock() + 1.5
-        while os.clock() < untilTime do
-            if done() then return true end
-            task.wait(0.1)
-        end
-    end
-    return false
-end
-
--- buka kunci dulu kalau ada, baru buka pintunya
-local function openDoor(prompt, id)
-    local model, door, lock = doorParts(prompt)
-    assert(model, "model pintu tidak ketemu: " .. info(prompt))
-    local hum, root = getChar()
-    assert(hum, "karakter mati/hilang")
-    hum:MoveTo(root.Position)
-    tried[model] = os.clock()
-
-    if lock and lock.Enabled then
-        log("Pintu terkunci, membuka kunci...")
-        local ok = usePrompt(lock, function() return not lock.Parent or not lock.Enabled end, id)
-        if id ~= runId then return end
-        assert(ok, "kunci tidak mau terbuka: " .. info(lock))
-        log("Kunci terbuka")
-        task.wait(0.5)
-    end
-    if door and door.ActionText == "Open" then
-        local ok = usePrompt(door, function() return door.ActionText == "Close" end, id)
-        if id ~= runId then return end
-        assert(ok, "pintu tidak mau terbuka: " .. info(door))
-    end
-    tried[model] = os.clock()
-    log("Pintu sudah terbuka")
-end
-
-autoDoor = function(id)
-    if not playing then return false end
-    for p in pairs(shown) do
-        if p.Parent and p.Enabled and (p.ActionText == "Open" or p.ActionText == "Pick Lock") and isDoor(p) then
-            local model = doorParts(p)
-            if model and os.clock() - (tried[model] or -20) >= 10 then
-                openDoor(p, id)
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function doInput(f, id)
-    local hum, root, char = getChar()
-    assert(hum, "karakter mati/hilang")
-    if f.i.kind == "key" and (f.i.key == "None" or f.i.key == "Unknown") then return end
-    if f.tool and not char:FindFirstChild(f.tool) then
-        local tool = lp.Backpack:FindFirstChild(f.tool)
-        assert(tool, "alat tidak ada: " .. f.tool)
-        hum:EquipTool(tool)
-        task.wait(0.3)
-    end
-    if id ~= runId then return end
-
-    local isE = f.i.kind == "key" and f.i.key == "E"
-    if isE then
-        -- pakai prompt yang sedang tampil, kalau tidak ada cari yang terdekat
-        local door = shownPrompt(true) or (f.door and nearestDoor(Vector3.new(unpack(f.door.p))))
-        if door and isDoor(door) then
-            local model, main = doorParts(door)
-            if f.door and f.door.act == "Close" then
-                if main and main.ActionText == "Close" then
-                    tried[model] = os.clock()
-                    usePrompt(main, function() return main.ActionText == "Open" end, id)
-                end
-            else
-                openDoor(door, id)
-            end
-            return
-        end
-    end
-
-    local oldRotate = hum.AutoRotate
-    hum:MoveTo(root.Position)
-    hum.AutoRotate = false
-    local ok, err = pcall(function()
-        root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(f.l[1], 0, f.l[2]))
-        aim = CFrame.new(unpack(f.c))
-        task.wait(0.4)
-        press(f.i)
-        task.wait(0.2)
-    end)
-    hum.AutoRotate = oldRotate
-    assert(ok, err)
-end
-
-local function stopAll()
-    runId = runId + 1
-    playing = false
-    aim = nil
-    stopRecord()
-    local hum, root = getChar()
-    if hum then hum:MoveTo(root.Position) end
-end
-
-local function play()
-    if playing or recording then return end
-    if not rec or #rec.frames == 0 then log("Belum ada rekaman") return end
-    playing = true
-    runId = runId + 1
-    local id, step = runId, 0
-    local ok, err = pcall(function()
-        aim = nil
-        local first = Vector3.new(unpack(rec.frames[1].p))
-        lookToward(first)
-        goToStart(first, id)
-        log("Mulai putar")
-        local start = os.clock()
-        for i, f in ipairs(rec.frames) do
-            step = i
-            if id ~= runId then return end
-            -- fokus kamera ke aksi berikutnya (pukulan / pintu)
-            for k = i, #rec.frames do
-                local nxt = rec.frames[k]
-                if nxt.i then
-                    lookToward(Vector3.new(unpack(nxt.door and nxt.door.p or nxt.p)))
-                    break
-                end
-                if k == #rec.frames then lookToward(Vector3.new(unpack(nxt.p))) end
-            end
-            moveTo(Vector3.new(unpack(f.p)), f.i and 1.5 or 2.5, id, f.j)
-            if f.wait and id == runId then
-                local target = f.p
-                for k = i + 1, #rec.frames do
-                    if rec.frames[k].door then target = rec.frames[k].door.p break end
-                end
-                local door = Vector3.new(unpack(target))
-                lookToward(door)
-                local before = os.clock()
-                waitPolice(door, id)
-                start = start + (os.clock() - before)
-            end
-            -- ikuti jeda asli rekaman (mis. menunggu di satu tempat)
-            while id == runId and os.clock() - start < f.t do task.wait() end
-            if id == runId and f.i then
-                doInput(f, id)
-                log("Aksi di titik " .. i)
-            end
-        end
-    end)
-    if id == runId then
-        playing = false
-        aim = nil
-        if ok then
-            log("SELESAI: rekaman diputar sampai akhir")
-        else
-            log("ERROR di titik " .. step .. ": " .. tostring(err))
-        end
-    end
-end
-
+toolsBtn.Activated:Connect(function() scanTools(isTool, "Tools") end)
+local lootBtn = make("TextButton", 8, 324, 304, 32, "SCAN LOOT (Police Station)")
+lootBtn.Activated:Connect(function() scanTools(isLoot, "Loot", true) end)
+local nearBtn = make("TextButton", 8, 360, 304, 32, "SCAN SEKITAR (40 stud)")
+nearBtn.Activated:Connect(function()
+    scanTools(function() return true end, "Sekitar", false, 40)
+end)
+scanBtn.Activated:Connect(scan)
+copyBtn.Activated:Connect(copy)
 local function cleanup()
-    stopAll()
-    RunService:UnbindFromRenderStep(CAM)
-    if savedType then workspace.CurrentCamera.CameraType = savedType end
-    for _, c in ipairs(conns) do c:Disconnect() end
+    conn:Disconnect()
+    for obj in pairs(found) do
+        local h = obj:FindFirstChild("KeyOutline")
+        if h then h:Destroy() end
+    end
+    folder:Destroy()
     gui:Destroy()
 end
-
-local lockBtn = make("TextButton", 8, 148, 244, 32, "KUNCI KAMERA: MATI")
-lockBtn.Activated:Connect(function()
-    local _, root = getChar()
-    if locked then
-        locked = nil
-    elseif root then
-        local cam = workspace.CurrentCamera.CFrame
-        locked = cam - root.Position
-    end
-    lockBtn.Text = "KUNCI KAMERA: " .. (locked and "HIDUP" or "MATI")
-end)
-
-waitBtn.Activated:Connect(function()
-    if not recording then log("Tekan REKAM dulu") return end
-    addFrame()
-    rec.frames[#rec.frames].wait = true
-    log("Titik tunggu polisi ditandai")
-end)
-
-recBtn.Activated:Connect(function()
-    if recording then stopRecord() return end
-    if playing then log("Tekan STOP dulu") return end
-    if not getChar() then log("ERROR: karakter belum siap") return end
-    rec = {place = game.PlaceId, frames = {}}
-    recStart, began, recording = os.clock(), {}, true
-    recBtn.Text = "SELESAI REKAM"
-    addFrame()
-    log("Merekam...")
-end)
-playBtn.Activated:Connect(play)
-stopBtn.Activated:Connect(function() stopAll() log("Dihentikan") end)
-delBtn.Activated:Connect(function()
-    stopAll()
-    rec = nil
-    pcall(function() delfile(FILE) end)
-    log("Rekaman dihapus")
-end)
-logBtn.Activated:Connect(function()
-    local ok = pcall(function() (setclipboard or toclipboard)(table.concat(logs, "\n")) end)
-    log(ok and "Log tersalin" or "ERROR: clipboard tidak didukung")
-end)
 closeBtn.Activated:Connect(cleanup)
 
 -- ===== update dari GitHub =====
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
+local updateBtn = make("TextButton", 8, 286, 304, 32, "UPDATE (" .. VERSION .. ")")
+
 local function number(v)
-    local major, minor = tostring(v):match("(%d+)%.(%d+)")
-    return (tonumber(major) or 0) * 1000 + (tonumber(minor) or 0)
+    return tonumber((tostring(v):gsub("^v", ""))) or 0
 end
 
 updateBtn.Activated:Connect(function()
-    log("Cek update...")
+    status.Text = "Cek update..."
     local ok, err = pcall(function()
         local source = game:HttpGet(URL .. "?t=" .. os.time())
         local remote = source:match('VERSION%s*=%s*"([^"]+)"')
-        assert(remote, "versi di GitHub tidak terbaca")
         if number(remote) <= number(VERSION) then
-            log("Sudah versi terbaru (" .. VERSION .. ")")
+            status.Text = "GitHub: " .. tostring(remote) .. " | kamu: " .. VERSION .. " (tidak ada yang baru)"
             return
         end
         local fn = assert(loadstring(source))
         cleanup()
         task.spawn(fn)
     end)
-    if not ok then log("ERROR update: " .. tostring(err)) end
+    if not ok then status.Text = "Update gagal: " .. tostring(err) end
 end)
 
-load()
+scan()
