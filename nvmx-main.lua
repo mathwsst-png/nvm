@@ -1,4 +1,4 @@
-local VERSION = "v2.2"
+local VERSION = "v2.3"
 -- Rekam jalan + pukul dari awal sampai akhir, simpan, lalu putar ulang
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/rekam-main.lua"
 local FILE = "rekaman-jalan.json"
@@ -206,19 +206,21 @@ local function promptPos(pr)
     if par:IsA("Model") then return par:GetPivot().Position end
 end
 
-local function nearestDoor()
+local function nearestDoor(wanted)
     local _, root = getChar()
     if not root then return end
     local best, bestPos, bestScore
     for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("ProximityPrompt") and d.Enabled and (d.ObjectText .. d:GetFullName()):lower():find("door") then
+        if d:IsA("ProximityPrompt") and d.Enabled and d.KeyboardKeyCode == Enum.KeyCode.E then
             local pos = promptPos(d)
             if pos then
                 local off = pos - root.Position
-                -- yang di depan diutamakan
-                local score = off.Magnitude + (off:Dot(root.CFrame.LookVector) < 0 and 6 or 0)
-                if off.Magnitude <= 14 and (not bestScore or score < bestScore) then
-                    best, bestPos, bestScore = d, pos, score
+                if off.Magnitude <= d.MaxActivationDistance + 4 then
+                    local score = wanted and (pos - wanted).Magnitude
+                        or off.Magnitude + (off:Dot(root.CFrame.LookVector) < 0 and 8 or 0)
+                    if not bestScore or score < bestScore then
+                        best, bestPos, bestScore = d, pos, score
+                    end
                 end
             end
         end
@@ -414,29 +416,46 @@ local function isOpen(door, act, pos)
     return now ~= nil and (now - pos).Magnitude > 0.5
 end
 
-local function holdPrompt(door, seconds)
-    door:InputHoldBegin()
-    task.wait(seconds)
-    door:InputHoldEnd()
+-- kamera dari kepala, titik tengah layar tepat di prompt
+local function aimAt(pos)
+    local _, root = getChar()
+    if not root then return end
+    local head = root.Position + Vector3.new(0, 2, 0)
+    local dir = (pos - head).Unit
+    aim = CFrame.lookAt(head - dir * 1.5, pos)
 end
 
 local function openDoor(door, id)
     local act, pos = door.ActionText, promptPos(door)
-    holdPrompt(door, 0.1) -- coba 1x
-    task.wait(1)
-    if id ~= runId then return end
-    if isOpen(door, act, pos) then log("Pintu terbuka") return end
-    local seconds = math.max(door.HoldDuration, 3) + 0.5
-    log(string.format("Pintu terkunci, tahan E %.1f detik", seconds))
-    holdPrompt(door, seconds)
-    task.wait(1)
-    if id ~= runId then return end
-    -- setelah kunci terbuka, sebagian pintu masih perlu dipencet sekali lagi
-    if door.Parent and door.Enabled and promptPos(door) and (promptPos(door) - pos).Magnitude <= 0.5 then
-        holdPrompt(door, door.HoldDuration + 0.1)
-        task.wait(1)
+    local hold = math.max(door.HoldDuration, 3) + 0.5
+    local function key(seconds)
+        local vim = game:GetService("VirtualInputManager")
+        vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+        task.wait(seconds)
+        vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
     end
-    log(isOpen(door, act, pos) and "Pintu terbuka" or "PERINGATAN: pintu mungkin masih terkunci")
+    local function direct(seconds)
+        door:InputHoldBegin()
+        task.wait(seconds)
+        door:InputHoldEnd()
+    end
+    local tries = {
+        {"tekan E 1x", function() key(0.1) end},
+        {"tahan E", function() key(hold) end},
+        {"tahan prompt langsung", function() direct(hold) end},
+        {"fireproximityprompt", function() fireproximityprompt(door) end},
+    }
+    for _, try in ipairs(tries) do
+        if id ~= runId then return end
+        aimAt(pos)
+        task.wait(0.6)
+        log("Pintu: " .. try[1])
+        local ok, err = pcall(try[2])
+        if not ok then log("ERROR " .. try[1] .. ": " .. tostring(err)) end
+        task.wait(1.2)
+        if isOpen(door, act, pos) then log("Berhasil terbuka") return end
+    end
+    error("pintu tidak mau terbuka (" .. door:GetFullName() .. ")")
 end
 
 local function doInput(f, id)
@@ -452,21 +471,23 @@ local function doInput(f, id)
     if id ~= runId then return end
 
     local door, pos
-    if f.door then door, pos = nearestDoor() end
+    if f.i.kind == "key" and f.i.key == "E" then
+        door, pos = nearestDoor(f.door and Vector3.new(unpack(f.door.p)))
+    end
     local oldRotate = hum.AutoRotate
     hum:MoveTo(root.Position)
     hum.AutoRotate = false
     local ok, err = pcall(function()
         local look = door and (pos - root.Position) or Vector3.new(f.l[1], 0, f.l[2])
         root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(look.X, 0, look.Z))
-        if door then lookToward(pos) else aim = CFrame.new(unpack(f.c)) end
+        if door then aimAt(pos) else aim = CFrame.new(unpack(f.c)) end
         task.wait(0.4)
-        if door and f.door.act == "Open" and door.ActionText == "Close" then
+        if door and f.door and f.door.act == "Open" and door.ActionText == "Close" then
             log("Pintu sudah terbuka, dilewati")
         elseif door then
             openDoor(door, id)
         else
-            if f.door then log("PERINGATAN: pintu tidak ketemu, tekan E biasa") end
+            if f.i.key == "E" then log("PERINGATAN: prompt E tidak ketemu, tekan E biasa") end
             press(f.i)
         end
         task.wait(0.2)
