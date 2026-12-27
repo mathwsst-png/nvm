@@ -1,4 +1,4 @@
-local VERSION = "tp-1.1"
+local VERSION = "tp-1.2"
 -- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -365,7 +365,7 @@ end
 closeBtn.Activated:Connect(cleanup)
 
 -- ===== update dari GitHub =====
-local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/helikey.lua"
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
 local updateBtn = make("TextButton", 8, 292, 304, 32, "UPDATE (" .. VERSION .. ")")
 
 updateBtn.Activated:Connect(function()
