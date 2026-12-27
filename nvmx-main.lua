@@ -1,4 +1,4 @@
-local VERSION = "tp-1.3"
+local VERSION = "tp-1.4"
 -- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -267,6 +267,41 @@ local function loneKeys()
     return lone, #all - #lone
 end
 
+-- ===== posisi di depan kunci (sisi kotak yang terbuka) =====
+local STAND_DIST = 4 -- jarak berdiri dari kunci (stud)
+
+-- daftar arah mendatar, yang paling lapang paling depan
+local function openSides(obj)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = {obj}
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl.Character then ignore[#ignore + 1] = pl.Character end
+    end
+    params.FilterDescendantsInstances = ignore
+    local from = keyPos(obj) + Vector3.new(0, 0.3, 0)
+    local rays = {}
+    for i = 1, 16 do
+        local angle = math.rad((i - 1) * 22.5)
+        local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+        local hit = workspace:Raycast(from, dir * 10, params)
+        rays[i] = {dir = dir, dist = hit and (hit.Position - from).Magnitude or 10}
+    end
+    for i, r in ipairs(rays) do
+        -- tetangga ikut dihitung supaya terpilih tengah bukaan, bukan celah sempit
+        r.score = r.dist + rays[(i - 2) % 16 + 1].dist + rays[i % 16 + 1].dist
+    end
+    table.sort(rays, function(a, b) return a.score > b.score end)
+    return rays
+end
+
+local function frontCFrame(obj, side)
+    local pos = keyPos(obj)
+    local stand = math.clamp(side.dist - 1, 1.5, STAND_DIST)
+    local at = pos + side.dir * stand + Vector3.new(0, 1.5, 0)
+    return CFrame.lookAt(at, Vector3.new(pos.X, at.Y, pos.Z))
+end
+
 -- ===== teleport ke kunci =====
 local tpBtn = make("TextButton", 8, 248, 304, 36, "TELEPORT KE KUNCI")
 local lastIndex = 0
@@ -285,7 +320,7 @@ tpBtn.Activated:Connect(function()
         pcall(function() lp:RequestStreamAroundAsync(key.pos, 5) end)
         local root = char:FindFirstChild("HumanoidRootPart")
         if root then root.AssemblyLinearVelocity = Vector3.zero end
-        char:PivotTo(CFrame.new(key.pos + Vector3.new(0, 3, 0)))
+        char:PivotTo(frontCFrame(key.obj, openSides(key.obj)[1]))
         status.Text = string.format("Teleport ke kunci %d/%d", lastIndex, #keys)
     end)
     if not ok then status.Text = "Error: " .. tostring(err) end
@@ -303,7 +338,7 @@ local function stopAuto()
 end
 
 local function autoLoop()
-    local tries, lastGrab = 0, 0
+    local tries, lastGrab, sides = 0, 0, nil
     RunService:BindToRenderStep("KeyAim", Enum.RenderPriority.Camera.Value + 1, function()
         if target and target:IsDescendantOf(workspace) then
             local cam = workspace.CurrentCamera
@@ -313,13 +348,18 @@ local function autoLoop()
     while auto and gui.Parent do
         local lone = loneKeys()
         local key = lone[1] and lone[1].obj
-        if key ~= target then tries = 0 end
+        if key ~= target then
+            tries = 0
+            sides = key and openSides(key)
+            lastGrab = os.clock() -- beri server waktu menerima posisi baru
+        end
         target = key
         local char = lp.Character
         if key and char then
             local root = char:FindFirstChild("HumanoidRootPart")
             if root then root.AssemblyLinearVelocity = Vector3.zero end
-            char:PivotTo(CFrame.new(keyPos(key) + Vector3.new(0, 3, 0)))
+            -- gagal 3x: coba sisi terbuka berikutnya
+            char:PivotTo(frontCFrame(key, sides[math.floor(tries / 3) % 4 + 1]))
             local loot = workspace:FindFirstChild("Loot")
             if key.Parent == loot and os.clock() - lastGrab > 1.2 then
                 lastGrab = os.clock()
