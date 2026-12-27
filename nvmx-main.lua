@@ -1,5 +1,5 @@
-local VERSION = "tp-1.6"
--- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
+local VERSION = "jalan-1.0"
+-- Scan Helicopter Keys + jalan ke kunci. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
 local PATTERNS = {"helicopterkey", "helikey"}
@@ -63,7 +63,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 372)
+frame.Size = UDim2.fromOffset(320, 332)
 frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -109,7 +109,7 @@ list.TextYAlignment = Enum.TextYAlignment.Top
 local diag = {}
 local function report()
     local head = #results == 0 and "[HeliKey] Belum ketemu" or results[#results]
-    return head .. "\n=== LOG AMBIL (" .. VERSION .. ") ===\n" .. table.concat(diag, "\n")
+    return head .. "\n=== LOG JALAN (" .. VERSION .. ") ===\n" .. table.concat(diag, "\n")
 end
 
 local function copy()
@@ -303,197 +303,113 @@ local function frontCFrame(obj, side)
     return CFrame.lookAt(at, Vector3.new(pos.X, at.Y, pos.Z))
 end
 
--- ===== teleport ke kunci =====
-local tpBtn = make("TextButton", 8, 248, 304, 36, "TELEPORT KE KUNCI")
-local lastIndex = 0
+-- ===== jalan ke kunci =====
+local PathfindingService = game:GetService("PathfindingService")
+local walkBtn = make("TextButton", 8, 248, 304, 36, "JALAN KE KUNCI")
+local walking = 0 -- nomor perjalanan aktif, 0 = diam
 
-tpBtn.Activated:Connect(function()
-    local ok, err = pcall(function()
-        local char = lp.Character
-        assert(char, "karakter belum ada")
-        local keys, stacked = loneKeys()
-        if #keys == 0 then
-            status.Text = "Tidak ada kunci sendirian (tumpukan: " .. stacked .. ")"
-            return
-        end
-        lastIndex = lastIndex % #keys + 1
-        local key = keys[lastIndex]
-        pcall(function() lp:RequestStreamAroundAsync(key.pos, 5) end)
-        local root = char:FindFirstChild("HumanoidRootPart")
-        if root then root.AssemblyLinearVelocity = Vector3.zero end
-        char:PivotTo(frontCFrame(key.obj, openSides(key.obj)[1]))
-        status.Text = string.format("Teleport ke kunci %d/%d", lastIndex, #keys)
-    end)
-    if not ok then status.Text = "Error: " .. tostring(err) end
-end)
-
--- ===== AUTO: teleport terus, arahkan, ambil =====
-local RunService = game:GetService("RunService")
-local autoBtn = make("TextButton", 8, 332, 304, 32, "AUTO KUNCI: OFF")
-local auto, target = false, nil
-
-local function stopAuto()
-    auto, target = false, nil
-    RunService:UnbindFromRenderStep("KeyAim")
-    autoBtn.Text = "AUTO KUNCI: OFF"
-end
-
-local function dlog(msg)
-    diag[#diag + 1] = string.format("%.1f %s", os.clock() % 1000, msg)
-    if #diag > 200 then table.remove(diag, 1) end
-    list.Text = table.concat(diag, "\n", math.max(1, #diag - 7))
+local function wlog(msg)
+    diag[#diag + 1] = msg
+    if #diag > 100 then table.remove(diag, 1) end
+    status.Text = msg
     print("[KunciLog] " .. msg)
 end
 
--- keadaan saat ini: jarak, halangan pandangan, atribut kunci, isi tas
-local function state(key)
+local function humanoidRoot()
     local char = lp.Character
-    if not char then return "tidak ada karakter" end
-    local pos = keyPos(key)
-    local cam = workspace.CurrentCamera
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {char}
-    local hit = workspace:Raycast(cam.CFrame.Position, pos - cam.CFrame.Position, params)
-    local block = "tidak ada"
-    if hit and not hit.Instance:IsDescendantOf(key) then block = hit.Instance:GetFullName() end
-    local attrs = {}
-    for k, v in pairs(key:GetAttributes()) do
-        if k ~= "Rooms" then attrs[#attrs + 1] = k .. "=" .. tostring(v) end
-    end
-    local tools = {}
-    local bp = lp:FindFirstChildOfClass("Backpack")
-    for _, t in ipairs(bp and bp:GetChildren() or {}) do tools[#tools + 1] = t.Name end
-    return string.format("jarak=%.1f halangan=%s atribut={%s} induk=%s bawa=%s tas={%s}",
-        (char:GetPivot().Position - pos).Magnitude, block, table.concat(attrs, ","),
-        key.Parent and key.Parent.Name or "HILANG", tostring(lp:GetAttribute("CarryWeight")), table.concat(tools, ","))
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if hum and root and hum.Health > 0 then return hum, root end
 end
 
-local function autoLoop()
-    RunService:BindToRenderStep("KeyAim", Enum.RenderPriority.Camera.Value + 1, function()
-        if target and target:IsDescendantOf(workspace) then
-            local cam = workspace.CurrentCamera
-            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, keyPos(target))
+local function stopWalk()
+    walking = 0
+    walkBtn.Text = "JALAN KE KUNCI"
+    local hum, root = humanoidRoot()
+    if hum then hum:MoveTo(root.Position) end
+end
+
+-- titik lantai di depan bukaan kotak
+local function goalFor(key)
+    local at = frontCFrame(key, openSides(key)[1]).Position
+    local hit = workspace:Raycast(at, Vector3.new(0, -20, 0))
+    return hit and hit.Position + Vector3.new(0, 2, 0) or at
+end
+
+local function walk(id, key)
+    local hum, root = humanoidRoot()
+    assert(hum, "karakter belum siap")
+    pcall(function() lp:RequestStreamAroundAsync(keyPos(key), 5) end)
+    for attempt = 1, 8 do
+        if walking ~= id then return end
+        local goal = goalFor(key)
+        local path = PathfindingService:CreatePath({AgentRadius = 2, AgentHeight = 5, AgentCanJump = true})
+        local ok = pcall(function() path:ComputeAsync(root.Position, goal) end)
+        if not ok or path.Status ~= Enum.PathStatus.Success then
+            wlog("Rute tidak ketemu (pintu tertutup / area terkunci?), jarak " .. math.floor((goal - root.Position).Magnitude))
+            return
         end
-    end)
-
-    local origin, sides
-    local lastCF, drift = nil, 0
-    local conns = {}
-    pcall(function()
-        local notify = game:GetService("ReplicatedStorage").Remotes.Notify
-        conns[#conns + 1] = notify.OnClientEvent:Connect(function(a, b)
-            dlog("PESAN SERVER: " .. tostring(a) .. " | " .. tostring(b))
-        end)
-    end)
-    local tries, nextGrab, grabbing = 0, 0, false
-
-    local function hold(cf)
-        local char = lp.Character
-        if not char then return end
-        local root = char:FindFirstChild("HumanoidRootPart")
-        if root then
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-        end
-        char:PivotTo(cf)
-    end
-
-    local function goBack()
-        if origin then hold(origin) end
-        origin = nil
-    end
-
-    local ok, err = pcall(function()
-        while auto and gui.Parent do
-            local loot = workspace:FindFirstChild("Loot")
-            if target and target.Parent ~= loot then
-                -- kunci sudah tidak di map: tunggu sebentar, baru pulang ke posisi awal
-                target = nil
-                task.wait(0.8)
-                goBack()
-                status.Text = "Kunci terambil, kembali ke posisi awal"
-                task.wait(1.5)
-            elseif not target then
-                local lone = loneKeys()
-                local key = lone[1] and lone[1].obj
-                local char = lp.Character
-                if key and key.Parent == loot and char then
-                    target = key
-                    origin = char:GetPivot()
-                    sides = openSides(key)
-                    tries, nextGrab = 0, os.clock() + 1
-                else
-                    status.Text = "Menunggu kunci yang sendirian..."
-                    task.wait(0.3)
-                end
-            else
-                -- tetap di depan kunci yang sama sampai terambil
-                if lastCF and lp.Character then
-                    drift = math.max(drift, (lp.Character:GetPivot().Position - lastCF.Position).Magnitude)
-                end
-                lastCF = frontCFrame(target, sides[math.floor(tries / 6) % 4 + 1])
-                hold(lastCF)
-                if not grabbing and os.clock() >= nextGrab then
-                    grabbing = true
-                    tries = tries + 1
-                    status.Text = "Ambil kunci, percobaan " .. tries
-                    local key, try = target, tries
-                    -- ganjil: kirim perintah langsung, genap: tekan E seperti manual
-                    local method = try % 2 == 1 and "perintah" or "tombol E"
-                    task.spawn(function()
-                        local ok, err = pcall(function()
-                            dlog("#" .. try .. " " .. method .. " | geser=" .. string.format("%.1f", drift) .. " | " .. state(key))
-                            drift = 0
-                            local remotes = game:GetService("ReplicatedStorage").Remotes
-                            if method == "perintah" then
-                                remotes.LootGrab:FireServer(key)
-                                task.wait(0.4)
-                                remotes.Hotbar:FireServer("Stash")
-                            else
-                                local input = game:GetService("VirtualInputManager")
-                                input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-                                task.wait(0.1)
-                                input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-                            end
-                            task.wait(1)
-                            dlog("#" .. try .. " hasil | " .. state(key))
-                            if key.Parent == loot then remotes.LootRelease:FireServer() end
-                        end)
-                        if not ok then dlog("#" .. try .. " ERROR: " .. tostring(err)) end
-                        nextGrab = os.clock() + 0.6
-                        grabbing = false
-                    end)
-                end
-                RunService.Heartbeat:Wait()
+        wlog("Jalan, percobaan rute " .. attempt)
+        local stuck = false
+        for _, point in ipairs(path:GetWaypoints()) do
+            if walking ~= id then return end
+            if point.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+            hum:MoveTo(point.Position)
+            local started = os.clock()
+            while walking == id do
+                local flat = (point.Position - root.Position) * Vector3.new(1, 0, 1)
+                if flat.Magnitude < 3 then break end
+                if os.clock() - started > 3 then stuck = true break end
+                task.wait(0.1)
             end
+            if stuck then break end
         end
-    end)
-    target, lastCF = nil, nil
-    goBack() -- dimatikan di tengah jalan: tetap pulang
-    for _, c in ipairs(conns) do c:Disconnect() end
-    if not ok then error(err) end
+        if walking ~= id then return end
+        if not key:IsDescendantOf(workspace) then
+            wlog("Kunci sudah tidak ada")
+            return
+        end
+        if not stuck and (root.Position - keyPos(key)).Magnitude <= 10 then
+            local cam = workspace.CurrentCamera
+            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, keyPos(key))
+            wlog("Sampai, tekan E untuk ambil")
+            return
+        end
+        wlog("Tersangkut / belum sampai, hitung rute lagi")
+        hum.Jump = true
+        task.wait(0.5)
+    end
+    wlog("Menyerah setelah 8 rute")
 end
 
-autoBtn.Activated:Connect(function()
-    if auto then
-        stopAuto()
-        status.Text = "Auto dimatikan"
+walkBtn.Activated:Connect(function()
+    if walking ~= 0 then
+        stopWalk()
+        status.Text = "Dihentikan"
         return
     end
-    auto = true
-    autoBtn.Text = "AUTO KUNCI: ON"
+    local lone, stacked = loneKeys()
+    if not lone[1] then
+        status.Text = "Tidak ada kunci sendirian (tumpukan: " .. stacked .. ")"
+        return
+    end
+    local id = os.clock()
+    walking = id
+    walkBtn.Text = "BERHENTI"
     task.spawn(function()
-        local ok, err = pcall(autoLoop)
-        stopAuto()
-        if not ok then status.Text = "Error: " .. tostring(err) end
+        local ok, err = pcall(walk, id, lone[1].obj)
+        if not ok then wlog("Error: " .. tostring(err)) end
+        if walking == id then
+            walking = 0
+            walkBtn.Text = "JALAN KE KUNCI"
+        end
     end)
 end)
 
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
 local function cleanup()
-    stopAuto()
+    stopWalk()
     conn:Disconnect()
     for obj in pairs(found) do
         local h = obj:FindFirstChild("KeyOutline")
