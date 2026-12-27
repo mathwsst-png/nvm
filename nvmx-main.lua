@@ -1,4 +1,4 @@
-local VERSION = "tp-1.0"
+local VERSION = "tp-1.1"
 -- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -63,7 +63,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 332)
+frame.Size = UDim2.fromOffset(320, 372)
 frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -260,9 +260,101 @@ tpBtn.Activated:Connect(function()
     if not ok then status.Text = "Error: " .. tostring(err) end
 end)
 
+-- ===== AUTO: teleport terus, arahkan, ambil =====
+local RunService = game:GetService("RunService")
+local autoBtn = make("TextButton", 8, 332, 304, 32, "AUTO KUNCI: OFF")
+local auto, target = false, nil
+
+local function keyPos(obj)
+    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
+end
+
+-- kunci terdekat di map yang tidak sedang dipegang pemain
+local function nearestKey()
+    local char = lp.Character
+    if not char then return end
+    local me = char:GetPivot().Position
+    local best, bestDist
+    for obj in pairs(found) do
+        if obj:IsDescendantOf(workspace) then
+            local held = false
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl.Character and obj:IsDescendantOf(pl.Character) then held = true end
+            end
+            local dist = (keyPos(obj) - me).Magnitude
+            if not held and (not bestDist or dist < bestDist) then best, bestDist = obj, dist end
+        end
+    end
+    return best
+end
+
+local function stopAuto()
+    auto, target = false, nil
+    RunService:UnbindFromRenderStep("KeyAim")
+    autoBtn.Text = "AUTO KUNCI: OFF"
+end
+
+local function autoLoop()
+    local tries, lastGrab = 0, 0
+    RunService:BindToRenderStep("KeyAim", Enum.RenderPriority.Camera.Value + 1, function()
+        if target and target:IsDescendantOf(workspace) then
+            local cam = workspace.CurrentCamera
+            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, keyPos(target))
+        end
+    end)
+    while auto and gui.Parent do
+        local key = nearestKey()
+        if key ~= target then tries = 0 end
+        target = key
+        local char = lp.Character
+        if key and char then
+            local root = char:FindFirstChild("HumanoidRootPart")
+            if root then root.AssemblyLinearVelocity = Vector3.zero end
+            char:PivotTo(CFrame.new(keyPos(key) + Vector3.new(0, 3, 0)))
+            local loot = workspace:FindFirstChild("Loot")
+            if key.Parent == loot and os.clock() - lastGrab > 1.2 then
+                lastGrab = os.clock()
+                tries = tries + 1
+                status.Text = "Ambil kunci, percobaan " .. tries
+                local remotes = game:GetService("ReplicatedStorage").Remotes
+                remotes.LootGrab:FireServer(key)
+                task.wait(0.4)
+                remotes.Hotbar:FireServer("Stash")
+                task.wait(0.6)
+                if key.Parent == loot then
+                    remotes.LootRelease:FireServer()
+                else
+                    status.Text = "Kunci sudah tidak di map, cek tas"
+                end
+            elseif key.Parent ~= loot then
+                status.Text = "Kunci bukan di folder Loot, hanya teleport"
+            end
+        else
+            status.Text = "Menunggu kunci..."
+        end
+        task.wait(0.1)
+    end
+end
+
+autoBtn.Activated:Connect(function()
+    if auto then
+        stopAuto()
+        status.Text = "Auto dimatikan"
+        return
+    end
+    auto = true
+    autoBtn.Text = "AUTO KUNCI: ON"
+    task.spawn(function()
+        local ok, err = pcall(autoLoop)
+        stopAuto()
+        if not ok then status.Text = "Error: " .. tostring(err) end
+    end)
+end)
+
 scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
 local function cleanup()
+    stopAuto()
     conn:Disconnect()
     for obj in pairs(found) do
         local h = obj:FindFirstChild("KeyOutline")
