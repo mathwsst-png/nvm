@@ -1,42 +1,70 @@
-
-local VERSION = "loot-2.0"
-local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
-
+local VERSION = "tp-1.0"
+-- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local lp = Players.LocalPlayer
-local genv = (getgenv and getgenv()) or _G
-if genv.DetStop then pcall(genv.DetStop) end
+local PATTERNS = {"helicopterkey", "helikey"}
+local GREEN = Color3.fromRGB(0, 255, 0)
 
-local alive = true
-local lines = {}
-
-local function posOf(o)
-    if o:IsA("BasePart") then return o.Position end
-    if o:IsA("Model") or o:IsA("Tool") then return o:GetPivot().Position end
+local function norm(v)
+    return (tostring(v):lower():gsub("[%s_%-%.]", ""))
 end
 
-local function distance(o)
-    local p = posOf(o)
-    local c = lp.Character
-    return p and c and math.floor((p - c:GetPivot().Position).Magnitude) or "?"
+local function match(v)
+    local n = norm(v)
+    for _, p in ipairs(PATTERNS) do
+        if n:find(p, 1, true) then return true end
+    end
+    return false
 end
+
+-- cocok lewat nama, atribut, value, atau teks prompt/label
+local function isKey(d)
+    if match(d.Name) then return true end
+    for k, v in pairs(d:GetAttributes()) do
+        -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
+        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
+    end
+    if d:IsA("StringValue") then return match(d.Value) end
+    if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
+    if d:IsA("TextLabel") then return match(d.Text) end
+    return false
+end
+
+-- minta server mengirim map di sekitar Police Station (kalau StreamingEnabled)
+local function loadArea()
+    local town = workspace:FindFirstChild("Town")
+    local station = town and town:FindFirstChild("PoliceStation")
+    if not station then
+        warn("[HeliKey] Workspace.Town.PoliceStation belum ada")
+        return
+    end
+    local center = station:GetPivot().Position
+    for _, x in ipairs({0, -60, 60}) do
+        for _, z in ipairs({0, -60, 60}) do
+            pcall(function()
+                lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
+            end)
+        end
+    end
+end
+
+local found, results = {}, {}
 
 -- ===== UI =====
 local parent
 pcall(function() parent = gethui() end)
 parent = parent or lp:WaitForChild("PlayerGui")
-local old = parent:FindFirstChild("DetektorGui")
+local old = parent:FindFirstChild("HeliKeyGui")
 if old then old:Destroy() end
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "DetektorGui"
+gui.Name = "HeliKeyGui"
 gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(300, 340)
-frame.Position = UDim2.new(1, -310, 0, 60)
+frame.Size = UDim2.fromOffset(320, 332)
+frame.Position = UDim2.new(1, -330, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
 frame.Draggable = true
@@ -55,238 +83,208 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 248, 26, "Loot " .. VERSION)
-local closeBtn = make("TextButton", 264, 8, 28, 26, "X")
-local autoBtn = make("TextButton", 8, 40, 284, 36, "AUTO AMBIL: OFF")
-local lootBtn = make("TextButton", 8, 80, 140, 32, "SCAN LOOT")
-local grabBtn = make("TextButton", 152, 80, 140, 32, "AMBIL TERDEKAT")
-local copyBtn = make("TextButton", 8, 116, 92, 28, "SALIN")
-local clearBtn = make("TextButton", 104, 116, 92, 28, "HAPUS")
-local updateBtn = make("TextButton", 200, 116, 92, 28, "UPDATE")
-local status = make("TextLabel", 8, 148, 284, 22, "Siap")
-local box = make("TextLabel", 8, 174, 284, 158, "")
-box.TextSize = 13
-box.TextWrapped = true
-box.ClipsDescendants = true
-box.TextXAlignment = Enum.TextXAlignment.Left
-box.TextYAlignment = Enum.TextYAlignment.Top
+make("TextLabel", 8, 8, 270, 26, "Helicopter Keys " .. VERSION)
+local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
+local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
+local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
+local status = make("TextLabel", 8, 78, 304, 22, "Siap")
 
-local lootMarks = Instance.new("Folder")
-lootMarks.Name = "LootMarks"
-lootMarks.Parent = gui
+local scroll = Instance.new("ScrollingFrame")
+scroll.Position = UDim2.fromOffset(8, 104)
+scroll.Size = UDim2.fromOffset(304, 138)
 
-local function stop()
-    alive = false
-    RunService:UnbindFromRenderStep("DetAim")
+scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+scroll.CanvasSize = UDim2.new()
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = frame
+
+local list = make("TextLabel", 0, 0, 290, 0, "")
+list.Parent = scroll
+list.AutomaticSize = Enum.AutomaticSize.Y
+list.BackgroundTransparency = 1
+list.TextWrapped = true
+list.TextXAlignment = Enum.TextXAlignment.Left
+list.TextYAlignment = Enum.TextYAlignment.Top
+
+local function report()
+    if #results == 0 then return "[HeliKey] Belum ketemu" end
+    return table.concat(results, "\n")
+end
+
+local function copy()
+    local ok = pcall(function() (setclipboard or toclipboard)(report()) end)
+    status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
+end
+
+local function reason(d)
+    local why
+    if match(d.Name) then why = "nama"
+    else
+        for k, v in pairs(d:GetAttributes()) do
+            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
+        end
+    end
+    if not why then
+        if d:IsA("StringValue") then why = "value=" .. d.Value
+        elseif d:IsA("ProximityPrompt") then why = "prompt=" .. d.ObjectText .. " " .. d.ActionText
+        elseif d:IsA("TextLabel") then why = "teks=" .. d.Text end
+    end
+    return d.ClassName .. " " .. d:GetFullName() .. " (" .. tostring(why) .. ")"
+end
+
+local function mark(d)
+    -- cari objek 3D terdekat yang bisa diberi outline
+    local obj = d
+    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) do
+        obj = obj.Parent
+    end
+    if not obj or obj == workspace or found[obj] then return end
+    found[obj] = true
+
+    local h = Instance.new("Highlight")
+    h.Name = "KeyOutline"
+    h.FillColor = Color3.fromRGB(255, 0, 255)
+    h.FillTransparency = 0.2
+    h.OutlineColor = Color3.fromRGB(255, 255, 0)
+    h.OutlineTransparency = 0
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Adornee = obj
+    h.Parent = obj
+
+    -- label besar + jarak, terlihat tembus tembok
+    local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+    if part then
+        local tag = Instance.new("BillboardGui")
+        tag.Name = "KeyTag"
+        tag.Adornee = part
+        tag.Size = UDim2.fromOffset(190, 34)
+        tag.StudsOffsetWorldSpace = Vector3.new(0, 2, 0)
+        tag.AlwaysOnTop = true
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.fromScale(1, 1)
+        text.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+        text.TextColor3 = Color3.new(0, 0, 0)
+        text.Font = Enum.Font.SourceSansBold
+        text.TextSize = 22
+        text.Text = "KUNCI HELI"
+        text.Parent = tag
+        tag.Parent = h
+        task.spawn(function()
+            while tag.Parent and part.Parent do
+                local char = lp.Character
+                if char then
+                    local dist = (part.Position - char:GetPivot().Position).Magnitude
+                    text.Text = string.format("KUNCI HELI | %d stud", dist)
+                end
+                task.wait(0.3)
+            end
+        end)
+    end
+
+    local owner = "item"
+    local m = obj
+    while m and m ~= workspace do
+        if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
+            owner = Players:GetPlayerFromCharacter(m) and "dipegang player" or ("di NPC " .. m.Name)
+            break
+        end
+        m = m.Parent
+    end
+    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
+    results[#results + 1] = line
+    list.Text = report()
+    print(line)
+end
+
+local busy = false
+local function scan()
+    if busy then return end
+    busy = true
+    status.Text = "Scanning..."
+    pcall(function()
+        loadArea()
+        for _, d in ipairs(workspace:GetDescendants()) do
+            pcall(function()
+                if isKey(d) then mark(d) end
+            end)
+        end
+    end)
+    list.Text = report()
+    copy()
+    busy = false
+end
+
+-- yang ter-load belakangan ikut ditandai dan disalin
+local conn = workspace.DescendantAdded:Connect(function(d)
+    task.wait(0.5)
+    pcall(function()
+        if isKey(d) then
+            local before = #results
+            mark(d)
+            if #results > before then copy() end
+        end
+    end)
+end)
+
+-- ===== teleport ke kunci =====
+local tpBtn = make("TextButton", 8, 248, 304, 36, "TELEPORT KE KUNCI")
+local lastIndex = 0
+
+tpBtn.Activated:Connect(function()
+    local ok, err = pcall(function()
+        local char = lp.Character
+        assert(char, "karakter belum ada")
+        local me = char:GetPivot().Position
+        local keys = {}
+        for obj in pairs(found) do
+            local mine = obj:IsDescendantOf(char)
+            if obj:IsDescendantOf(workspace) and not mine then
+                local pos = obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
+                keys[#keys + 1] = {obj = obj, pos = pos, dist = (pos - me).Magnitude}
+            end
+        end
+        if #keys == 0 then
+            status.Text = "Belum ada kunci, tekan SCAN dulu"
+            return
+        end
+        -- urutan tetap, jadi tekan lagi untuk pindah ke kunci berikutnya
+        table.sort(keys, function(a, b) if a.pos.X ~= b.pos.X then return a.pos.X < b.pos.X end return a.pos.Z < b.pos.Z end)
+        lastIndex = lastIndex % #keys + 1
+        local key = keys[lastIndex]
+        pcall(function() lp:RequestStreamAroundAsync(key.pos, 5) end)
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then root.AssemblyLinearVelocity = Vector3.zero end
+        char:PivotTo(CFrame.new(key.pos + Vector3.new(0, 3, 0)))
+        status.Text = string.format("Teleport ke kunci %d/%d", lastIndex, #keys)
+    end)
+    if not ok then status.Text = "Error: " .. tostring(err) end
+end)
+
+scanBtn.Activated:Connect(scan)
+copyBtn.Activated:Connect(copy)
+local function cleanup()
+    conn:Disconnect()
+    for obj in pairs(found) do
+        local h = obj:FindFirstChild("KeyOutline")
+        if h then h:Destroy() end
+    end
     gui:Destroy()
 end
-genv.DetStop = stop
-closeBtn.Activated:Connect(stop)
+closeBtn.Activated:Connect(cleanup)
 
-copyBtn.Activated:Connect(function()
-    local ok = pcall(function() (setclipboard or toclipboard)(table.concat(lines, "\n")) end)
-    status.Text = ok and ("Tersalin " .. #lines .. " baris") or "Clipboard tidak didukung"
-end)
-clearBtn.Activated:Connect(function()
-    lines = {}
-    box.Text = ""
-    lootMarks:ClearAllChildren()
-    status.Text = "Dihapus"
-end)
+-- ===== update dari GitHub =====
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/helikey.lua"
+local updateBtn = make("TextButton", 8, 292, 304, 32, "UPDATE (" .. VERSION .. ")")
+
 updateBtn.Activated:Connect(function()
     status.Text = "Mengambil versi terbaru..."
     local ok, err = pcall(function()
         local source = game:HttpGet(URL .. "?t=" .. os.time())
         local fn = assert(loadstring(source))
-        stop()
+        cleanup()
         task.spawn(fn)
     end)
     if not ok then status.Text = "Update gagal: " .. tostring(err) end
 end)
 
--- ===== loot =====
-local function lootList()
-    local found, seen = {}, {}
-    local function add(obj, how)
-        if not obj or seen[obj] or obj == workspace then return end
-        for _, pl in ipairs(Players:GetPlayers()) do
-            if pl.Character and obj:IsDescendantOf(pl.Character) then return end
-        end
-        if not (obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Tool")) then return end
-        seen[obj] = true
-        found[#found + 1] = {obj = obj, how = how, dist = tonumber(distance(obj)) or 0}
-    end
-    local loot = workspace:FindFirstChild("Loot")
-    if loot then
-        for _, c in ipairs(loot:GetChildren()) do add(c, "Loot") end
-    end
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("Tool") then
-            add(d, "Tool")
-        elseif d:IsA("ProximityPrompt") then
-            local a = d.ActionText:lower()
-            if a:find("pick up") or a:find("take") or a:find("grab") or a:find("steal") or a:find("collect") then
-                local part = d.Parent
-                if part and part:IsA("Attachment") then part = part.Parent end
-                add(part, "prompt " .. d.ActionText)
-            end
-        end
-    end
-    table.sort(found, function(a, b) return a.dist < b.dist end)
-    return found
-end
-
-lootBtn.Activated:Connect(function()
-    local ok, err = pcall(function()
-        lootMarks:ClearAllChildren()
-        local found = lootList()
-        local out = {"===== LOOT: " .. #found .. " ====="}
-        for i, t in ipairs(found) do
-            out[#out + 1] = string.format("%d. %s | $%s | %d stud | %s | %s", i, t.obj.Name, tostring(t.obj:GetAttribute("Value") or "?"), t.dist, t.how, t.obj:GetFullName())
-            if i <= 30 then
-                local h = Instance.new("Highlight")
-                h.Adornee = t.obj
-                h.FillColor = Color3.fromRGB(255, 0, 255)
-                h.OutlineColor = Color3.fromRGB(255, 255, 0)
-                h.FillTransparency = 0.4
-                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                h.Parent = lootMarks
-                local part = t.obj:IsA("BasePart") and t.obj or t.obj:FindFirstChildWhichIsA("BasePart", true)
-                if part then
-                    local tag = Instance.new("BillboardGui")
-                    tag.Adornee = part
-                    tag.Size = UDim2.fromOffset(160, 20)
-                    tag.AlwaysOnTop = true
-                    tag.Parent = lootMarks
-                    local text = Instance.new("TextLabel")
-                    text.Size = UDim2.fromScale(1, 1)
-                    text.BackgroundTransparency = 1
-                    text.TextColor3 = Color3.fromRGB(255, 255, 0)
-                    text.TextStrokeTransparency = 0
-                    text.TextSize = 14
-                    text.Text = t.obj.Name .. " [" .. t.dist .. "]"
-                    text.Parent = tag
-                end
-            end
-        end
-        for _, line in ipairs(out) do lines[#lines + 1] = line end
-        box.Text = table.concat(out, "\n", 1, math.min(#out, 12))
-        status.Text = "Loot: " .. #found .. " | tekan SALIN untuk menyalin"
-    end)
-    if not ok then status.Text = "Error: " .. tostring(err) end
-end)
-
--- ambil satu item terdekat: LootGrab lalu Stash, sama seperti menekan E
-local GRAB_RANGE = 10
-local grabbing = false
-grabBtn.Activated:Connect(function()
-    if grabbing then return end
-    grabbing = true
-    local ok, err = pcall(function()
-        local remotes = game:GetService("ReplicatedStorage").Remotes
-        local loot = workspace:FindFirstChild("Loot")
-        local best, bestDist
-        for _, c in ipairs(loot and loot:GetChildren() or {}) do
-            local dist = tonumber(distance(c))
-            if dist and dist <= GRAB_RANGE and (not bestDist or dist < bestDist) then
-                best, bestDist = c, dist
-            end
-        end
-        if not best then
-            status.Text = "Tidak ada loot dalam " .. GRAB_RANGE .. " stud"
-            return
-        end
-        local name = best.Name
-        status.Text = "Mengambil " .. name .. "..."
-        remotes.LootGrab:FireServer(best)
-        task.wait(0.4)
-        remotes.Hotbar:FireServer("Stash")
-        task.wait(0.8)
-        if best.Parent == loot then
-            status.Text = name .. " belum masuk tas (penuh / terlalu jauh?)"
-        else
-            status.Text = name .. " diambil"
-        end
-    end)
-    if not ok then status.Text = "Error: " .. tostring(err) end
-    grabbing = false
-end)
-
--- AUTO AMBIL: arahkan titik tengah ke loot terdekat lalu ambil
-local auto = false
-
-local function visible(item, pos)
-    local cam = workspace.CurrentCamera
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {lp.Character}
-    local hit = workspace:Raycast(cam.CFrame.Position, pos - cam.CFrame.Position, params)
-    return not hit or hit.Instance == item or hit.Instance:IsDescendantOf(item)
-end
-
-local function aim(pos)
-    RunService:BindToRenderStep("DetAim", Enum.RenderPriority.Camera.Value + 1, function()
-        local cam = workspace.CurrentCamera
-        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
-    end)
-    task.wait(0.35)
-end
-
-local function autoLoop()
-    local skip, fails = {}, 0
-    while auto and alive do
-        local loot = workspace:FindFirstChild("Loot")
-        local best, bestDist, bestPos
-        for _, c in ipairs(loot and loot:GetChildren() or {}) do
-            local dist = tonumber(distance(c))
-            local pos = posOf(c)
-            if not skip[c] and pos and dist and dist <= GRAB_RANGE and (not bestDist or dist < bestDist)
-                and visible(c, pos) then
-                best, bestDist, bestPos = c, dist, pos
-            end
-        end
-        if best and not grabbing then
-            grabbing = true
-            status.Text = "Auto: " .. best.Name
-            aim(bestPos)
-            if auto and alive and best.Parent == loot then
-                local remotes = game:GetService("ReplicatedStorage").Remotes
-                remotes.LootGrab:FireServer(best)
-                task.wait(0.4)
-                remotes.Hotbar:FireServer("Stash")
-                task.wait(0.8)
-                if best.Parent == loot then
-                    skip[best] = true
-                    fails = fails + 1
-                    remotes.LootRelease:FireServer()
-                else
-                    fails = 0
-                end
-            end
-            RunService:UnbindFromRenderStep("DetAim")
-            grabbing = false
-            if fails >= 3 then
-                auto = false
-                status.Text = "Auto berhenti: 3x gagal (tas penuh?)"
-            end
-        end
-        task.wait(0.3)
-    end
-    autoBtn.Text = "AUTO AMBIL: OFF"
-end
-
-autoBtn.Activated:Connect(function()
-    auto = not auto
-    autoBtn.Text = auto and "AUTO AMBIL: ON" or "AUTO AMBIL: OFF"
-    if auto then
-        task.spawn(function()
-            local ok, err = pcall(autoLoop)
-            if not ok then
-                auto, grabbing = false, false
-                RunService:UnbindFromRenderStep("DetAim")
-                autoBtn.Text = "AUTO AMBIL: OFF"
-                status.Text = "Error: " .. tostring(err)
-            end
-        end)
-    end
-end)
+scan()
