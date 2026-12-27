@@ -1,105 +1,284 @@
-local VERSION = "polisi-1.0"
+local VERSION = "alur-1.0"
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
+local FILE = "alur_heli.json"
 
--- Merekam: gerakanmu, NPC/polisi, pintu, dan pesan game. Plus scan dan buka pintu.
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
 local PPS = game:GetService("ProximityPromptService")
 local RS = game:GetService("ReplicatedStorage")
+local Http = game:GetService("HttpService")
 local lp = Players.LocalPlayer
 local genv = (getgenv and getgenv()) or _G
 if genv.DetStop then pcall(genv.DetStop) end
 
-local alive, recording, start = true, false, 0
-local conns, lines, counts, npcs, seenDoors = {}, {}, {}, {}, {}
-local box, status
+local alive, recording, playing = true, false, false
+local steps, conns, lines = genv.AlurSteps or {}, {}, {}
+local lastPos, idle = nil, 0
+local box, status, recBtn, playBtn
+
+if #steps == 0 then
+    pcall(function() if isfile(FILE) then steps = Http:JSONDecode(readfile(FILE)) end end)
+end
+
+local function save()
+    genv.AlurSteps = steps
+    pcall(function() writefile(FILE, Http:JSONEncode(steps)) end)
+end
+
+local function log(msg)
+    lines[#lines + 1] = msg
+    if #lines > 200 then table.remove(lines, 1) end
+    box.Text = table.concat(lines, "\n", math.max(1, #lines - 8))
+    status.Text = msg
+end
 
 local function connect(signal, fn)
-    local c = signal:Connect(function(...)
+    conns[#conns + 1] = signal:Connect(function(...)
         if alive then pcall(fn, ...) end
     end)
-    conns[#conns + 1] = c
 end
 
-local function log(kind, msg, limitKey)
-    if not recording then return end
-    if limitKey then
-        counts[limitKey] = (counts[limitKey] or 0) + 1
-        if counts[limitKey] > 25 then return end
-    end
-    lines[#lines + 1] = string.format("%.1f [%s] %s", os.clock() - start, kind, msg)
-    if #lines > 2000 then table.remove(lines, 1) end
-    box.Text = table.concat(lines, "\n", math.max(1, #lines - 8))
-    status.Text = "MEREKAM | " .. #lines .. " baris"
-end
-
-local function short(v, depth)
-    if typeof(v) == "Instance" then return v:GetFullName() end
-    if type(v) == "table" then
-        if (depth or 0) > 1 then return "{...}" end
-        local t = {}
-        for k, x in pairs(v) do
-            if #t >= 8 then t[#t + 1] = "..." break end
-            t[#t + 1] = tostring(k) .. "=" .. short(x, (depth or 0) + 1)
-        end
-        return "{" .. table.concat(t, ", ") .. "}"
-    end
-    return tostring(v)
-end
-
-local function myRoot()
+local function body()
     local c = lp.Character
-    return c and c:FindFirstChild("HumanoidRootPart"), c and c:FindFirstChildOfClass("Humanoid")
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    local root = c and c:FindFirstChild("HumanoidRootPart")
+    if hum and root and hum.Health > 0 then return hum, root, c end
 end
 
-local function distTo(pos)
-    local root = myRoot()
-    return root and math.floor((pos - root.Position).Magnitude) or -1
+local function arr(v) return {math.floor(v.X * 10) / 10, math.floor(v.Y * 10) / 10, math.floor(v.Z * 10) / 10} end
+local function vec(a) return Vector3.new(a[1], a[2], a[3]) end
+
+local function tapKey(code, down)
+    local input = game:GetService("VirtualInputManager")
+    if down ~= nil then input:SendKeyEvent(down, code, false, game) return end
+    input:SendKeyEvent(true, code, false, game)
+    task.wait(0.1)
+    input:SendKeyEvent(false, code, false, game)
 end
 
-local function xyz(p) return string.format("(%d,%d,%d)", p.X, p.Y, p.Z) end
-
-local function station()
-    local town = workspace:FindFirstChild("Town")
-    return town and town:FindFirstChild("PoliceStation")
+-- ===== rekam =====
+local function add(step, holdTime)
+    local _, root = body()
+    if not recording or not root then return end
+    idle = idle - (holdTime or 0)
+    if not lastPos or (root.Position - lastPos).Magnitude > 0.8 then
+        steps[#steps + 1] = {k = "move", p = arr(root.Position)}
+        lastPos = root.Position
+    end
+    if idle > 1.2 then steps[#steps + 1] = {k = "wait", t = math.floor(idle * 10) / 10} end
+    idle = 0
+    if step then
+        step.look = arr(workspace.CurrentCamera.CFrame.LookVector)
+        steps[#steps + 1] = step
+        log("Rekam: " .. step.k .. " (" .. #steps .. " langkah)")
+    end
 end
 
-local function inStation(pos)
-    local st = station()
-    if not st then return false end
-    local cf, size = st:GetBoundingBox()
-    local r = cf:PointToObjectSpace(pos)
-    return math.abs(r.X) <= size.X / 2 and math.abs(r.Z) <= size.Z / 2
+local function finishRecording()
+    if not recording then return end
+    recording = false
+    recBtn.Text = "REKAM ALUR"
+    save()
+    log("Alur disimpan: " .. #steps .. " langkah")
 end
 
--- ===== NPC / polisi =====
-local function addNpc(hum)
-    local model = hum.Parent
-    if not model or not model:IsA("Model") or npcs[model] or Players:GetPlayerFromCharacter(model) then return end
-    local n = {hum = hum}
-    npcs[model] = n
-    local function changed(obj)
-        connect(obj.AttributeChanged, function(a)
-            local v = short(obj:GetAttribute(a))
-            log("NPC-STATUS", model.Name .. " " .. a .. "=" .. v, model:GetFullName() .. a)
+task.spawn(function()
+    while alive do
+        local dt = task.wait(0.25)
+        pcall(function()
+            local _, root = body()
+            if not recording or not root then return end
+            if not lastPos or (root.Position - lastPos).Magnitude > 2.5 then
+                if idle > 1.2 then steps[#steps + 1] = {k = "wait", t = math.floor(idle * 10) / 10} end
+                idle = 0
+                local fast = (root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude > 25
+                steps[#steps + 1] = {k = "move", p = arr(root.Position), run = fast}
+                lastPos = root.Position
+            else
+                idle = idle + dt
+            end
         end)
     end
-    changed(model)
-    changed(hum)
-    connect(model.ChildAdded, function(c)
-        if c:IsA("Tool") then log("NPC-SENJATA", model.Name .. " pegang " .. c.Name) end
-    end)
+end)
+
+connect(PPS.PromptTriggered, function(p)
+    if p.ActionText ~= "Open" and p.ActionText ~= "Pick Lock" and p.ActionText ~= "Unlock" then return end
+    local door = p.Parent
+    while door and door:GetAttribute("Locked") == nil do door = door.Parent end
+    if door then add({k = "door", p = arr(door:GetAttribute("ClosedCFrame") and door:GetAttribute("ClosedCFrame").Position or door.Position)}, p.HoldDuration) end
+end)
+
+genv.DetRemote = function(_, remote, args)
+    local obj = args[1]
+    if remote.Name == "Punch" and typeof(obj) == "Instance" then
+        add({k = "punch", p = arr(obj.Position), name = obj.Name})
+    elseif remote.Name == "LootGrab" and typeof(obj) == "Instance" and obj.Name == "HelicopterKeys" then
+        add({k = "grab", p = arr(obj:GetPivot().Position)})
+    end
 end
 
-local function npcSnapshot()
-    for model, n in pairs(npcs) do
-        local root = model:FindFirstChild("HumanoidRootPart")
-        if root and model.Parent and distTo(root.Position) <= 250 then
-            log("NPC", string.format("%s %s jarak=%d diPolice=%s hp=%d atribut=%s", model.Name, xyz(root.Position),
-                distTo(root.Position), tostring(inStation(root.Position)), n.hum.Health, short(model:GetAttributes())))
-            n.last, n.inside = root.Position, inStation(root.Position)
+local KEYS = {One = true, Two = true, Three = true, Four = true, Five = true, Q = true}
+connect(game:GetService("UserInputService").InputBegan, function(i)
+    if KEYS[i.KeyCode.Name] then add({k = "key", code = i.KeyCode.Name}) end
+end)
+
+local function watchCharacter(c)
+    connect(c:GetAttributeChangedSignal("Sneaking"), function()
+        add({k = "sneak", on = c:GetAttribute("Sneaking") == true})
+    end)
+    local hum = c:WaitForChild("Humanoid", 10)
+    if hum then
+        connect(hum.Died, function()
+            if recording then
+                steps[#steps + 1] = {k = "respawn"}
+                finishRecording()
+            end
+        end)
+    end
+end
+connect(lp.CharacterAdded, watchCharacter)
+if lp.Character then task.spawn(watchCharacter, lp.Character) end
+
+-- ===== putar ulang =====
+local function check()
+    assert(playing and alive, "dihentikan")
+    assert(body(), "karakter mati")
+    assert(not lp:GetAttribute("Downed") and not lp.Character:GetAttribute("Downed"), "kamu tumbang")
+end
+
+local function walkTo(pos)
+    for try = 1, 3 do
+        check()
+        local hum, root = body()
+        hum:MoveTo(pos)
+        local t0 = os.clock()
+        while os.clock() - t0 < 4 do
+            check()
+            if ((pos - root.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 then return end
+            task.wait()
+        end
+        hum.Jump = true
+    end
+    error("tersangkut")
+end
+
+local function lookAlong(step)
+    if not step.look then return end
+    local cam = workspace.CurrentCamera
+    cam.CFrame = CFrame.lookAt(cam.CFrame.Position, cam.CFrame.Position + vec(step.look))
+end
+
+local function doorAt(pos)
+    local best, bestDist
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and d:GetAttribute("Locked") ~= nil then
+            local closed = d:GetAttribute("ClosedCFrame")
+            local dist = ((closed and closed.Position or d.Position) - pos).Magnitude
+            if dist < 3 and (not bestDist or dist < bestDist) then best, bestDist = d, dist end
         end
     end
+    return best
+end
+
+local function hold(door, action)
+    for _, d in ipairs(door:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled and d.ActionText == action and d.Parent:IsA("BasePart") then
+            local _, root = body()
+            if (d.Parent.Position - root.Position).Magnitude <= d.MaxActivationDistance then
+                d:InputHoldBegin()
+                task.wait(d.HoldDuration + 0.3)
+                d:InputHoldEnd()
+                task.wait(0.5)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local run = {}
+run.wait = function(s)
+    local t0 = os.clock()
+    while os.clock() - t0 < s.t do check() task.wait(0.1) end
+end
+run.door = function(s)
+    local door = assert(doorAt(vec(s.p)), "pintu tidak ketemu")
+    if door:GetAttribute("Locked") then
+        assert(hold(door, "Pick Lock") or hold(door, "Unlock"), "kunci pintu gagal (picklock dipegang?)")
+        assert(not door:GetAttribute("Locked"), "pintu masih terkunci")
+    elseif not door:GetAttribute("Open") then
+        hold(door, "Open")
+    end
+end
+run.punch = function(s)
+    lookAlong(s)
+    local best, bestDist
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name == s.name then
+            local dist = (d.Position - vec(s.p)).Magnitude
+            if dist < 4 and (not bestDist or dist < bestDist) then best, bestDist = d, dist end
+        end
+    end
+    assert(best, "benda pukulan tidak ketemu")
+    RS.Remotes.Punch:FireServer(best)
+    task.wait(0.4)
+end
+run.sneak = function(s)
+    if (lp.Character:GetAttribute("Sneaking") == true) ~= s.on then tapKey(Enum.KeyCode.LeftControl) end
+    task.wait(0.2)
+end
+run.grab = function(s)
+    local _, root = body()
+    local loot = workspace:FindFirstChild("Loot")
+    local best, bestDist
+    for _, c in ipairs(loot and loot:GetChildren() or {}) do
+        if c.Name == "HelicopterKeys" and (c:GetPivot().Position - root.Position).Magnitude <= 10 then
+            local dist = (c:GetPivot().Position - vec(s.p)).Magnitude
+            if not bestDist or dist < bestDist then best, bestDist = c, dist end
+        end
+    end
+    assert(best, "tidak ada kunci di sini")
+    local cam = workspace.CurrentCamera
+    cam.CFrame = CFrame.lookAt(cam.CFrame.Position, best:GetPivot().Position)
+    task.wait(0.2)
+    RS.Remotes.LootGrab:FireServer(best)
+    task.wait(0.4)
+    RS.Remotes.Hotbar:FireServer("Stash")
+    task.wait(0.8)
+    assert(best.Parent ~= loot, "kunci tidak masuk tas")
+end
+run.key = function(s)
+    lookAlong(s)
+    tapKey(Enum.KeyCode[s.code])
+    task.wait(0.8)
+end
+run.respawn = function()
+    local hum = body()
+    hum.Health = 0
+end
+
+local function play()
+    assert(#steps > 0 and steps[1].k == "move", "belum ada alur, rekam dulu")
+    local _, root = body()
+    assert(root, "karakter belum siap")
+    local first = vec(steps[1].p)
+    if (first - root.Position).Magnitude > 6 then
+        local path = game:GetService("PathfindingService"):CreatePath({AgentRadius = 2, AgentCanJump = true})
+        path:ComputeAsync(root.Position, first)
+        assert(path.Status == Enum.PathStatus.Success, "jalan ke titik awal tidak ketemu, dekati dulu")
+        for _, w in ipairs(path:GetWaypoints()) do walkTo(w.Position) end
+    end
+    local running = false
+    for i, s in ipairs(steps) do
+        check()
+        status.Text = "Langkah " .. i .. "/" .. #steps .. ": " .. s.k
+        local fast = s.k == "move" and s.run == true
+        if fast ~= running then
+            running = fast
+            tapKey(Enum.KeyCode.LeftShift, fast)
+        end
+        if s.k == "move" then walkTo(vec(s.p)) elseif run[s.k] then run[s.k](s) end
+    end
+    log("Alur selesai")
 end
 
 -- ===== UI =====
@@ -135,54 +314,65 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 248, 26, "Perekam " .. VERSION)
+make("TextLabel", 8, 8, 248, 26, "Alur Kunci " .. VERSION)
 local closeBtn = make("TextButton", 264, 8, 28, 26, "X")
-local recBtn = make("TextButton", 8, 40, 284, 36, "MULAI REKAM")
-local doorBtn = make("TextButton", 8, 80, 140, 32, "SCAN PINTU")
-local openBtn = make("TextButton", 152, 80, 140, 32, "BUKA TERDEKAT")
-local copyBtn = make("TextButton", 8, 116, 92, 28, "SALIN")
-local clearBtn = make("TextButton", 104, 116, 92, 28, "HAPUS")
-local updateBtn = make("TextButton", 200, 116, 92, 28, "UPDATE")
-status = make("TextLabel", 8, 148, 284, 22, "Siap")
-box = make("TextLabel", 8, 174, 284, 158, "")
+recBtn = make("TextButton", 8, 40, 140, 36, "REKAM ALUR")
+playBtn = make("TextButton", 152, 40, 140, 36, "JALANKAN")
+local copyBtn = make("TextButton", 8, 80, 92, 28, "SALIN")
+local clearBtn = make("TextButton", 104, 80, 92, 28, "HAPUS")
+local updateBtn = make("TextButton", 200, 80, 92, 28, "UPDATE")
+status = make("TextLabel", 8, 112, 284, 22, "Alur tersimpan: " .. #steps .. " langkah")
+box = make("TextLabel", 8, 138, 284, 194, "")
 box.TextSize = 13
 box.TextWrapped = true
 box.ClipsDescendants = true
 box.TextXAlignment = Enum.TextXAlignment.Left
 box.TextYAlignment = Enum.TextYAlignment.Bottom
-local marks = Instance.new("Folder")
-marks.Parent = gui
 
 local function stop()
-    alive, recording = false, false
+    alive, recording, playing = false, false, false
     genv.DetRemote = nil
     for _, c in ipairs(conns) do c:Disconnect() end
+    pcall(tapKey, Enum.KeyCode.LeftShift, false)
     gui:Destroy()
 end
 genv.DetStop = stop
 closeBtn.Activated:Connect(stop)
 
 recBtn.Activated:Connect(function()
-    if recording then
-        npcSnapshot()
-        recording = false
-        recBtn.Text = "MULAI REKAM"
-        status.Text = "Berhenti | " .. #lines .. " baris"
-    else
-        recording, start, counts = true, os.clock(), {}
-        recBtn.Text = "BERHENTI REKAM"
-        log("MULAI", "police=" .. tostring(station() and xyz(station():GetPivot().Position)))
-        npcSnapshot()
-    end
+    if playing then return end
+    if recording then finishRecording() return end
+    steps, lastPos, idle, recording = {}, nil, 0, true
+    recBtn.Text = "SELESAI REKAM"
+    log(genv.DetHooked and "Merekam alur" or "Peringatan: pukulan dan ambil kunci tidak bisa direkam")
+end)
+playBtn.Activated:Connect(function()
+    if recording then return end
+    if playing then playing = false return end
+    playing = true
+    playBtn.Text = "BERHENTI"
+    task.spawn(function()
+        local ok, err = pcall(play)
+        playing = false
+        pcall(tapKey, Enum.KeyCode.LeftShift, false)
+        if alive then
+            playBtn.Text = "JALANKAN"
+            if not ok then log("Berhenti: " .. tostring(err)) end
+        end
+    end)
 end)
 copyBtn.Activated:Connect(function()
-    local ok = pcall(function() (setclipboard or toclipboard)("Perekam " .. VERSION .. "\n" .. table.concat(lines, "\n")) end)
-    status.Text = ok and ("Tersalin " .. #lines .. " baris") or "Clipboard tidak didukung"
+    local ok = pcall(function()
+        (setclipboard or toclipboard)(table.concat(lines, "\n") .. "\n" .. Http:JSONEncode(steps))
+    end)
+    status.Text = ok and "Tersalin" or "Clipboard tidak didukung"
 end)
 clearBtn.Activated:Connect(function()
-    lines, counts = {}, {}
+    if playing or recording then return end
+    steps, lines = {}, {}
+    save()
     box.Text = ""
-    status.Text = "Log dihapus"
+    status.Text = "Alur dihapus"
 end)
 updateBtn.Activated:Connect(function()
     status.Text = "Mengambil versi terbaru..."
@@ -194,196 +384,13 @@ updateBtn.Activated:Connect(function()
     if not ok then status.Text = "Update gagal: " .. tostring(err) end
 end)
 
--- ===== pintu =====
-local function doors()
-    local root = myRoot()
-    local list = {}
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("BasePart") and d:GetAttribute("Locked") ~= nil then
-            list[#list + 1] = {door = d, dist = root and (d.Position - root.Position).Magnitude or 0}
-        end
-    end
-    table.sort(list, function(a, b) return a.dist < b.dist end)
-    return list
-end
-
-local function watchDoor(d)
-    if seenDoors[d] or not d:IsA("BasePart") or d:GetAttribute("Locked") == nil then return end
-    seenDoors[d] = true
-    for _, a in ipairs({"Locked", "Open"}) do
-        connect(d:GetAttributeChangedSignal(a), function()
-            if distTo(d.Position) <= 150 then
-                log("PINTU", xyz(d.Position) .. " " .. a .. "=" .. tostring(d:GetAttribute(a)) .. " jarak=" .. distTo(d.Position))
-            end
-        end)
-    end
-end
-
-doorBtn.Activated:Connect(function()
-    marks:ClearAllChildren()
-    local list, locked = doors(), 0
-    for i, t in ipairs(list) do
-        local isLocked = t.door:GetAttribute("Locked")
-        if isLocked then locked = locked + 1 end
-        if i <= 30 then
-            local h = Instance.new("Highlight")
-            h.Adornee = t.door
-            h.FillTransparency = 0.6
-            h.FillColor = isLocked and Color3.fromRGB(255, 40, 40) or Color3.fromRGB(40, 255, 80)
-            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-            h.Parent = marks
-        end
-    end
-    status.Text = "Pintu: " .. #list .. " | terkunci: " .. locked
-end)
-
-local opening = false
-openBtn.Activated:Connect(function()
-    if opening then return end
-    local root = myRoot()
-    if not root then return end
-    local best, bestDist
-    for _, t in ipairs(doors()) do
-        for _, d in ipairs(t.door:GetDescendants()) do
-            if d:IsA("ProximityPrompt") and d.Enabled and d.Parent:IsA("BasePart")
-                and (d.ActionText == "Open" or d.ActionText == "Pick Lock" or d.ActionText == "Unlock") then
-                local dist = (d.Parent.Position - root.Position).Magnitude
-                if dist <= d.MaxActivationDistance and (not bestDist or dist < bestDist) then
-                    best, bestDist = d, dist
-                end
-            end
-        end
-    end
-    if not best then
-        status.Text = "Tidak ada pintu dalam jangkauan (picklock dipegang?)"
-        return
-    end
-    opening = true
-    status.Text = best.ActionText .. "..."
-    pcall(function()
-        best:InputHoldBegin()
-        task.wait(best.HoldDuration + 0.3)
-        best:InputHoldEnd()
-    end)
-    opening = false
-end)
-
--- ===== perekam gerakan dan game =====
-local function inputName(i)
-    if i.UserInputType == Enum.UserInputType.Keyboard then return i.KeyCode.Name end
-    if i.UserInputType == Enum.UserInputType.MouseButton1 then return "klik kiri" end
-    if i.UserInputType == Enum.UserInputType.Touch then return "sentuh" end
-end
-connect(UIS.InputBegan, function(i)
-    local n = inputName(i)
-    if not n then return end
-    local char = lp.Character
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    local cam = workspace.CurrentCamera
-    local extra = ""
-    if n == "klik kiri" or n == "sentuh" then
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {char}
-        local hit = workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * 30, params)
-        if hit then
-            extra = " arah=" .. hit.Instance:GetFullName() .. " jarak=" .. distTo(hit.Position) .. " bahan=" .. hit.Material.Name
-        end
-    end
-    log("TEKAN", n .. " alat=" .. (tool and tool.Name or "-") .. extra)
-end)
-connect(UIS.InputEnded, function(i)
-    local n = inputName(i)
-    if n == "LeftShift" or n == "C" then log("LEPAS", n) end
-end)
-connect(PPS.PromptTriggered, function(p)
-    log("PROMPT", p.ActionText .. " " .. p.ObjectText .. " | " .. p.Parent:GetFullName())
-end)
-
-local function watchRemote(r)
-    if r:IsA("RemoteEvent") then
-        connect(r.OnClientEvent, function(...)
-            log("SERVER", r.Name .. " " .. short({...}), "srv" .. r.Name)
-        end)
-    end
-end
-for _, d in ipairs(RS:GetDescendants()) do watchRemote(d) end
-connect(RS.DescendantAdded, watchRemote)
-
-local function watchSound(d)
-    if d:IsA("Sound") then
-        connect(d.Played, function()
-            local p = d.Parent
-            if p and p:IsA("BasePart") and distTo(p.Position) <= 60 then
-                log("SUARA", d.Name .. " di " .. p:GetFullName(), "snd" .. d.Name)
-            end
-        end)
-    end
-end
-local function watchAll(d)
-    if d:IsA("Humanoid") then addNpc(d) end
-    watchDoor(d)
-    watchSound(d)
-end
-for _, d in ipairs(workspace:GetDescendants()) do pcall(watchAll, d) end
-connect(workspace.DescendantAdded, function(d)
-    task.wait(0.5)
-    watchAll(d)
-end)
-
-local function watchSelf(obj, label)
-    connect(obj.AttributeChanged, function(a)
-        log(label, a .. "=" .. short(obj:GetAttribute(a)), label .. a)
-    end)
-end
-watchSelf(lp, "PEMAIN")
-if lp.Character then watchSelf(lp.Character, "KARAKTER") end
-connect(lp.CharacterAdded, function(c) watchSelf(c, "KARAKTER") end)
-
--- posisimu tiap 1 detik, polisi keluar/masuk dan bergerak
-task.spawn(function()
-    local tick = 0
-    while alive do
-        task.wait(1)
-        tick = tick + 1
-        pcall(function()
-            if not recording then return end
-            local root, hum = myRoot()
-            if root and hum then
-                local speed = (root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude
-                if speed > 1 then
-                    log("GERAK", string.format("%s laju=%.0f diPolice=%s", xyz(root.Position), speed, tostring(inStation(root.Position))))
-                end
-            end
-            for model, n in pairs(npcs) do
-                local r = model:FindFirstChild("HumanoidRootPart")
-                if r and model.Parent and distTo(r.Position) <= 250 then
-                    local inside = inStation(r.Position)
-                    if n.inside ~= nil and inside ~= n.inside then
-                        log("NPC-" .. (inside and "MASUK" or "KELUAR"), model.Name .. " " .. xyz(r.Position) .. " jarakKamu=" .. distTo(r.Position))
-                    end
-                    n.inside = inside
-                    if tick % 3 == 0 and n.last and (r.Position - n.last).Magnitude > 6 then
-                        log("NPC-GERAK", model.Name .. " " .. xyz(r.Position) .. " laju=" .. math.floor(n.hum.WalkSpeed) .. " jarakKamu=" .. distTo(r.Position), "gerak" .. model:GetFullName())
-                        n.last = r.Position
-                    end
-                    n.last = n.last or r.Position
-                end
-            end
-        end)
-    end
-end)
-
--- kiriman ke server (kalau executor mendukung)
-genv.DetRemote = function(method, remote, args)
-    log("KIRIM", remote.Name .. " " .. short(args), "out" .. remote.Name)
-end
+-- kiriman ke server
 if not genv.DetHooked and hookmetamethod and getnamecallmethod then
     genv.DetHooked = pcall(function()
         local original
         original = hookmetamethod(game, "__namecall", function(self, ...)
             local method = getnamecallmethod()
-            if genv.DetRemote and (method == "FireServer" or method == "InvokeServer") then
+            if genv.DetRemote and method == "FireServer" and not (checkcaller and checkcaller()) then
                 task.defer(genv.DetRemote, method, self, {...})
             end
             return original(self, ...)
