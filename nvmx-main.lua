@@ -1,4 +1,4 @@
-local VERSION = "tp-1.5"
+local VERSION = "tp-1.6"
 -- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -106,9 +106,10 @@ list.TextWrapped = true
 list.TextXAlignment = Enum.TextXAlignment.Left
 list.TextYAlignment = Enum.TextYAlignment.Top
 
+local diag = {}
 local function report()
-    if #results == 0 then return "[HeliKey] Belum ketemu" end
-    return table.concat(results, "\n")
+    local head = #results == 0 and "[HeliKey] Belum ketemu" or results[#results]
+    return head .. "\n=== LOG AMBIL (" .. VERSION .. ") ===\n" .. table.concat(diag, "\n")
 end
 
 local function copy()
@@ -337,6 +338,37 @@ local function stopAuto()
     autoBtn.Text = "AUTO KUNCI: OFF"
 end
 
+local function dlog(msg)
+    diag[#diag + 1] = string.format("%.1f %s", os.clock() % 1000, msg)
+    if #diag > 200 then table.remove(diag, 1) end
+    list.Text = table.concat(diag, "\n", math.max(1, #diag - 7))
+    print("[KunciLog] " .. msg)
+end
+
+-- keadaan saat ini: jarak, halangan pandangan, atribut kunci, isi tas
+local function state(key)
+    local char = lp.Character
+    if not char then return "tidak ada karakter" end
+    local pos = keyPos(key)
+    local cam = workspace.CurrentCamera
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    local hit = workspace:Raycast(cam.CFrame.Position, pos - cam.CFrame.Position, params)
+    local block = "tidak ada"
+    if hit and not hit.Instance:IsDescendantOf(key) then block = hit.Instance:GetFullName() end
+    local attrs = {}
+    for k, v in pairs(key:GetAttributes()) do
+        if k ~= "Rooms" then attrs[#attrs + 1] = k .. "=" .. tostring(v) end
+    end
+    local tools = {}
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    for _, t in ipairs(bp and bp:GetChildren() or {}) do tools[#tools + 1] = t.Name end
+    return string.format("jarak=%.1f halangan=%s atribut={%s} induk=%s bawa=%s tas={%s}",
+        (char:GetPivot().Position - pos).Magnitude, block, table.concat(attrs, ","),
+        key.Parent and key.Parent.Name or "HILANG", tostring(lp:GetAttribute("CarryWeight")), table.concat(tools, ","))
+end
+
 local function autoLoop()
     RunService:BindToRenderStep("KeyAim", Enum.RenderPriority.Camera.Value + 1, function()
         if target and target:IsDescendantOf(workspace) then
@@ -346,6 +378,14 @@ local function autoLoop()
     end)
 
     local origin, sides
+    local lastCF, drift = nil, 0
+    local conns = {}
+    pcall(function()
+        local notify = game:GetService("ReplicatedStorage").Remotes.Notify
+        conns[#conns + 1] = notify.OnClientEvent:Connect(function(a, b)
+            dlog("PESAN SERVER: " .. tostring(a) .. " | " .. tostring(b))
+        end)
+    end)
     local tries, nextGrab, grabbing = 0, 0, false
 
     local function hold(cf)
@@ -389,21 +429,38 @@ local function autoLoop()
                 end
             else
                 -- tetap di depan kunci yang sama sampai terambil
-                hold(frontCFrame(target, sides[math.floor(tries / 5) % 4 + 1]))
+                if lastCF and lp.Character then
+                    drift = math.max(drift, (lp.Character:GetPivot().Position - lastCF.Position).Magnitude)
+                end
+                lastCF = frontCFrame(target, sides[math.floor(tries / 6) % 4 + 1])
+                hold(lastCF)
                 if not grabbing and os.clock() >= nextGrab then
                     grabbing = true
                     tries = tries + 1
                     status.Text = "Ambil kunci, percobaan " .. tries
-                    local key = target
+                    local key, try = target, tries
+                    -- ganjil: kirim perintah langsung, genap: tekan E seperti manual
+                    local method = try % 2 == 1 and "perintah" or "tombol E"
                     task.spawn(function()
-                        pcall(function()
+                        local ok, err = pcall(function()
+                            dlog("#" .. try .. " " .. method .. " | geser=" .. string.format("%.1f", drift) .. " | " .. state(key))
+                            drift = 0
                             local remotes = game:GetService("ReplicatedStorage").Remotes
-                            remotes.LootGrab:FireServer(key)
-                            task.wait(0.4)
-                            remotes.Hotbar:FireServer("Stash")
-                            task.wait(0.8)
+                            if method == "perintah" then
+                                remotes.LootGrab:FireServer(key)
+                                task.wait(0.4)
+                                remotes.Hotbar:FireServer("Stash")
+                            else
+                                local input = game:GetService("VirtualInputManager")
+                                input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                                task.wait(0.1)
+                                input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                            end
+                            task.wait(1)
+                            dlog("#" .. try .. " hasil | " .. state(key))
                             if key.Parent == loot then remotes.LootRelease:FireServer() end
                         end)
+                        if not ok then dlog("#" .. try .. " ERROR: " .. tostring(err)) end
                         nextGrab = os.clock() + 0.6
                         grabbing = false
                     end)
@@ -412,8 +469,9 @@ local function autoLoop()
             end
         end
     end)
-    target = nil
+    target, lastCF = nil, nil
     goBack() -- dimatikan di tengah jalan: tetap pulang
+    for _, c in ipairs(conns) do c:Disconnect() end
     if not ok then error(err) end
 end
 
