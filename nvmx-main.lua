@@ -1,70 +1,122 @@
-local VERSION = "jalan-1.0"
--- Scan Helicopter Keys + jalan ke kunci. Jalankan saat sudah di town.
+local VERSION = "polisi-1.0"
+local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
+
+-- Merekam: gerakanmu, NPC/polisi, pintu, dan pesan game. Plus scan dan buka pintu.
 local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local PPS = game:GetService("ProximityPromptService")
+local RS = game:GetService("ReplicatedStorage")
 local lp = Players.LocalPlayer
-local PATTERNS = {"helicopterkey", "helikey"}
-local GREEN = Color3.fromRGB(0, 255, 0)
+local genv = (getgenv and getgenv()) or _G
+if genv.DetStop then pcall(genv.DetStop) end
 
-local function norm(v)
-    return (tostring(v):lower():gsub("[%s_%-%.]", ""))
+local alive, recording, start = true, false, 0
+local conns, lines, counts, npcs, seenDoors = {}, {}, {}, {}, {}
+local box, status
+
+local function connect(signal, fn)
+    local c = signal:Connect(function(...)
+        if alive then pcall(fn, ...) end
+    end)
+    conns[#conns + 1] = c
 end
 
-local function match(v)
-    local n = norm(v)
-    for _, p in ipairs(PATTERNS) do
-        if n:find(p, 1, true) then return true end
+local function log(kind, msg, limitKey)
+    if not recording then return end
+    if limitKey then
+        counts[limitKey] = (counts[limitKey] or 0) + 1
+        if counts[limitKey] > 25 then return end
     end
-    return false
+    lines[#lines + 1] = string.format("%.1f [%s] %s", os.clock() - start, kind, msg)
+    if #lines > 2000 then table.remove(lines, 1) end
+    box.Text = table.concat(lines, "\n", math.max(1, #lines - 8))
+    status.Text = "MEREKAM | " .. #lines .. " baris"
 end
 
--- cocok lewat nama, atribut, value, atau teks prompt/label
-local function isKey(d)
-    if match(d.Name) then return true end
-    for k, v in pairs(d:GetAttributes()) do
-        -- "Keeps" cuma daftar nama item (mis. di Dumpster), bukan key-nya
-        if k ~= "Keeps" and type(v) == "string" and match(v) then return true end
+local function short(v, depth)
+    if typeof(v) == "Instance" then return v:GetFullName() end
+    if type(v) == "table" then
+        if (depth or 0) > 1 then return "{...}" end
+        local t = {}
+        for k, x in pairs(v) do
+            if #t >= 8 then t[#t + 1] = "..." break end
+            t[#t + 1] = tostring(k) .. "=" .. short(x, (depth or 0) + 1)
+        end
+        return "{" .. table.concat(t, ", ") .. "}"
     end
-    if d:IsA("StringValue") then return match(d.Value) end
-    if d:IsA("ProximityPrompt") then return match(d.ObjectText) or match(d.ActionText) end
-    if d:IsA("TextLabel") then return match(d.Text) end
-    return false
+    return tostring(v)
 end
 
--- minta server mengirim map di sekitar Police Station (kalau StreamingEnabled)
-local function loadArea()
+local function myRoot()
+    local c = lp.Character
+    return c and c:FindFirstChild("HumanoidRootPart"), c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function distTo(pos)
+    local root = myRoot()
+    return root and math.floor((pos - root.Position).Magnitude) or -1
+end
+
+local function xyz(p) return string.format("(%d,%d,%d)", p.X, p.Y, p.Z) end
+
+local function station()
     local town = workspace:FindFirstChild("Town")
-    local station = town and town:FindFirstChild("PoliceStation")
-    if not station then
-        warn("[HeliKey] Workspace.Town.PoliceStation belum ada")
-        return
+    return town and town:FindFirstChild("PoliceStation")
+end
+
+local function inStation(pos)
+    local st = station()
+    if not st then return false end
+    local cf, size = st:GetBoundingBox()
+    local r = cf:PointToObjectSpace(pos)
+    return math.abs(r.X) <= size.X / 2 and math.abs(r.Z) <= size.Z / 2
+end
+
+-- ===== NPC / polisi =====
+local function addNpc(hum)
+    local model = hum.Parent
+    if not model or not model:IsA("Model") or npcs[model] or Players:GetPlayerFromCharacter(model) then return end
+    local n = {hum = hum}
+    npcs[model] = n
+    local function changed(obj)
+        connect(obj.AttributeChanged, function(a)
+            local v = short(obj:GetAttribute(a))
+            log("NPC-STATUS", model.Name .. " " .. a .. "=" .. v, model:GetFullName() .. a)
+        end)
     end
-    local center = station:GetPivot().Position
-    for _, x in ipairs({0, -60, 60}) do
-        for _, z in ipairs({0, -60, 60}) do
-            pcall(function()
-                lp:RequestStreamAroundAsync(center + Vector3.new(x, 0, z), 5)
-            end)
+    changed(model)
+    changed(hum)
+    connect(model.ChildAdded, function(c)
+        if c:IsA("Tool") then log("NPC-SENJATA", model.Name .. " pegang " .. c.Name) end
+    end)
+end
+
+local function npcSnapshot()
+    for model, n in pairs(npcs) do
+        local root = model:FindFirstChild("HumanoidRootPart")
+        if root and model.Parent and distTo(root.Position) <= 250 then
+            log("NPC", string.format("%s %s jarak=%d diPolice=%s hp=%d atribut=%s", model.Name, xyz(root.Position),
+                distTo(root.Position), tostring(inStation(root.Position)), n.hum.Health, short(model:GetAttributes())))
+            n.last, n.inside = root.Position, inStation(root.Position)
         end
     end
 end
-
-local found, results = {}, {}
 
 -- ===== UI =====
 local parent
 pcall(function() parent = gethui() end)
 parent = parent or lp:WaitForChild("PlayerGui")
-local old = parent:FindFirstChild("HeliKeyGui")
+local old = parent:FindFirstChild("DetektorGui")
 if old then old:Destroy() end
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "HeliKeyGui"
+gui.Name = "DetektorGui"
 gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(320, 332)
-frame.Position = UDim2.new(1, -330, 0, 60)
+frame.Size = UDim2.fromOffset(300, 340)
+frame.Position = UDim2.new(1, -310, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
 frame.Draggable = true
@@ -83,355 +135,258 @@ local function make(class, x, y, w, h, text)
     return o
 end
 
-make("TextLabel", 8, 8, 270, 26, "Helicopter Keys " .. VERSION)
-local closeBtn = make("TextButton", 284, 8, 28, 26, "X")
-local scanBtn = make("TextButton", 8, 40, 150, 32, "SCAN")
-local copyBtn = make("TextButton", 162, 40, 150, 32, "SALIN HASIL")
-local status = make("TextLabel", 8, 78, 304, 22, "Siap")
+make("TextLabel", 8, 8, 248, 26, "Perekam " .. VERSION)
+local closeBtn = make("TextButton", 264, 8, 28, 26, "X")
+local recBtn = make("TextButton", 8, 40, 284, 36, "MULAI REKAM")
+local doorBtn = make("TextButton", 8, 80, 140, 32, "SCAN PINTU")
+local openBtn = make("TextButton", 152, 80, 140, 32, "BUKA TERDEKAT")
+local copyBtn = make("TextButton", 8, 116, 92, 28, "SALIN")
+local clearBtn = make("TextButton", 104, 116, 92, 28, "HAPUS")
+local updateBtn = make("TextButton", 200, 116, 92, 28, "UPDATE")
+status = make("TextLabel", 8, 148, 284, 22, "Siap")
+box = make("TextLabel", 8, 174, 284, 158, "")
+box.TextSize = 13
+box.TextWrapped = true
+box.ClipsDescendants = true
+box.TextXAlignment = Enum.TextXAlignment.Left
+box.TextYAlignment = Enum.TextYAlignment.Bottom
+local marks = Instance.new("Folder")
+marks.Parent = gui
 
-local scroll = Instance.new("ScrollingFrame")
-scroll.Position = UDim2.fromOffset(8, 104)
-scroll.Size = UDim2.fromOffset(304, 138)
-
-scroll.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
-scroll.CanvasSize = UDim2.new()
-scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-scroll.Parent = frame
-
-local list = make("TextLabel", 0, 0, 290, 0, "")
-list.Parent = scroll
-list.AutomaticSize = Enum.AutomaticSize.Y
-list.BackgroundTransparency = 1
-list.TextWrapped = true
-list.TextXAlignment = Enum.TextXAlignment.Left
-list.TextYAlignment = Enum.TextYAlignment.Top
-
-local diag = {}
-local function report()
-    local head = #results == 0 and "[HeliKey] Belum ketemu" or results[#results]
-    return head .. "\n=== LOG JALAN (" .. VERSION .. ") ===\n" .. table.concat(diag, "\n")
-end
-
-local function copy()
-    local ok = pcall(function() (setclipboard or toclipboard)(report()) end)
-    status.Text = "Ketemu: " .. #results .. (ok and " | tersalin" or " | clipboard tidak didukung")
-end
-
-local function reason(d)
-    local why
-    if match(d.Name) then why = "nama"
-    else
-        for k, v in pairs(d:GetAttributes()) do
-            if type(v) == "string" and match(v) then why = "atribut " .. k .. "=" .. v end
-        end
-    end
-    if not why then
-        if d:IsA("StringValue") then why = "value=" .. d.Value
-        elseif d:IsA("ProximityPrompt") then why = "prompt=" .. d.ObjectText .. " " .. d.ActionText
-        elseif d:IsA("TextLabel") then why = "teks=" .. d.Text end
-    end
-    return d.ClassName .. " " .. d:GetFullName() .. " (" .. tostring(why) .. ")"
-end
-
-local function mark(d)
-    -- cari objek 3D terdekat yang bisa diberi outline
-    local obj = d
-    while obj and obj ~= workspace and not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) do
-        obj = obj.Parent
-    end
-    if not obj or obj == workspace or found[obj] then return end
-    found[obj] = os.clock() -- waktu pertama terlihat
-
-    local h = Instance.new("Highlight")
-    h.Name = "KeyOutline"
-    h.FillColor = Color3.fromRGB(255, 0, 255)
-    h.FillTransparency = 0.2
-    h.OutlineColor = Color3.fromRGB(255, 255, 0)
-    h.OutlineTransparency = 0
-    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    h.Adornee = obj
-    h.Parent = obj
-
-    -- label besar + jarak, terlihat tembus tembok
-    local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
-    if part then
-        local tag = Instance.new("BillboardGui")
-        tag.Name = "KeyTag"
-        tag.Adornee = part
-        tag.Size = UDim2.fromOffset(190, 34)
-        tag.StudsOffsetWorldSpace = Vector3.new(0, 2, 0)
-        tag.AlwaysOnTop = true
-        local text = Instance.new("TextLabel")
-        text.Size = UDim2.fromScale(1, 1)
-        text.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
-        text.TextColor3 = Color3.new(0, 0, 0)
-        text.Font = Enum.Font.SourceSansBold
-        text.TextSize = 22
-        text.Text = "KUNCI HELI"
-        text.Parent = tag
-        tag.Parent = h
-        task.spawn(function()
-            while tag.Parent and part.Parent do
-                local char = lp.Character
-                if char then
-                    local dist = (part.Position - char:GetPivot().Position).Magnitude
-                    text.Text = string.format("KUNCI HELI | %d stud", dist)
-                end
-                task.wait(0.3)
-            end
-        end)
-    end
-
-    local owner = "item"
-    local m = obj
-    while m and m ~= workspace do
-        if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
-            owner = Players:GetPlayerFromCharacter(m) and "dipegang player" or ("di NPC " .. m.Name)
-            break
-        end
-        m = m.Parent
-    end
-    local line = "[HeliKey] KETEMU (" .. owner .. "): " .. obj:GetFullName() .. " | cocok: " .. reason(d)
-    results[#results + 1] = line
-    list.Text = report()
-    print(line)
-end
-
-local busy = false
-local function scan()
-    if busy then return end
-    busy = true
-    status.Text = "Scanning..."
-    pcall(function()
-        loadArea()
-        for _, d in ipairs(workspace:GetDescendants()) do
-            pcall(function()
-                if isKey(d) then mark(d) end
-            end)
-        end
-    end)
-    list.Text = report()
-    copy()
-    busy = false
-end
-
--- yang ter-load belakangan ikut ditandai dan disalin
-local conn = workspace.DescendantAdded:Connect(function(d)
-    task.wait(0.5)
-    pcall(function()
-        if isKey(d) then
-            local before = #results
-            mark(d)
-            if #results > before then copy() end
-        end
-    end)
-end)
-
--- ===== pilih kunci: hanya yang sendirian =====
-local STACK_RADIUS = 10 -- kunci lain dalam jarak ini (stud) = tumpukan, dilewati
-
-local function keyPos(obj)
-    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
-end
-
--- daftar kunci sendirian, yang terbaru paling depan (seri: yang terdekat)
-local function loneKeys()
-    local char = lp.Character
-    if not char then return {}, 0 end
-    local me = char:GetPivot().Position
-    local all = {}
-    for obj, seen in pairs(found) do
-        if obj:IsDescendantOf(workspace) then
-            local held = false
-            for _, pl in ipairs(Players:GetPlayers()) do
-                if pl.Character and obj:IsDescendantOf(pl.Character) then held = true end
-            end
-            if not held then
-                local pos = keyPos(obj)
-                all[#all + 1] = {obj = obj, pos = pos, seen = seen, dist = (pos - me).Magnitude}
-            end
-        end
-    end
-    local lone = {}
-    for _, a in ipairs(all) do
-        local stacked = false
-        for _, b in ipairs(all) do
-            if a ~= b and (a.pos - b.pos).Magnitude <= STACK_RADIUS then stacked = true break end
-        end
-        if not stacked then lone[#lone + 1] = a end
-    end
-    table.sort(lone, function(a, b)
-        local x, y = math.floor(a.seen / 3), math.floor(b.seen / 3)
-        if x ~= y then return x > y end
-        return a.dist < b.dist
-    end)
-    return lone, #all - #lone
-end
-
--- ===== posisi di depan kunci (sisi kotak yang terbuka) =====
-local STAND_DIST = 4 -- jarak berdiri dari kunci (stud)
-
--- daftar arah mendatar, yang paling lapang paling depan
-local function openSides(obj)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local ignore = {obj}
-    for _, pl in ipairs(Players:GetPlayers()) do
-        if pl.Character then ignore[#ignore + 1] = pl.Character end
-    end
-    params.FilterDescendantsInstances = ignore
-    local from = keyPos(obj) + Vector3.new(0, 0.3, 0)
-    local rays = {}
-    for i = 1, 16 do
-        local angle = math.rad((i - 1) * 22.5)
-        local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
-        local hit = workspace:Raycast(from, dir * 10, params)
-        rays[i] = {dir = dir, dist = hit and (hit.Position - from).Magnitude or 10}
-    end
-    for i, r in ipairs(rays) do
-        -- tetangga ikut dihitung supaya terpilih tengah bukaan, bukan celah sempit
-        r.score = r.dist + rays[(i - 2) % 16 + 1].dist + rays[i % 16 + 1].dist
-    end
-    table.sort(rays, function(a, b) return a.score > b.score end)
-    return rays
-end
-
-local function frontCFrame(obj, side)
-    local pos = keyPos(obj)
-    local stand = math.clamp(side.dist - 1, 1.5, STAND_DIST)
-    local at = pos + side.dir * stand + Vector3.new(0, 1.5, 0)
-    return CFrame.lookAt(at, Vector3.new(pos.X, at.Y, pos.Z))
-end
-
--- ===== jalan ke kunci =====
-local PathfindingService = game:GetService("PathfindingService")
-local walkBtn = make("TextButton", 8, 248, 304, 36, "JALAN KE KUNCI")
-local walking = 0 -- nomor perjalanan aktif, 0 = diam
-
-local function wlog(msg)
-    diag[#diag + 1] = msg
-    if #diag > 100 then table.remove(diag, 1) end
-    status.Text = msg
-    print("[KunciLog] " .. msg)
-end
-
-local function humanoidRoot()
-    local char = lp.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if hum and root and hum.Health > 0 then return hum, root end
-end
-
-local function stopWalk()
-    walking = 0
-    walkBtn.Text = "JALAN KE KUNCI"
-    local hum, root = humanoidRoot()
-    if hum then hum:MoveTo(root.Position) end
-end
-
--- titik lantai di depan bukaan kotak
-local function goalFor(key)
-    local at = frontCFrame(key, openSides(key)[1]).Position
-    local hit = workspace:Raycast(at, Vector3.new(0, -20, 0))
-    return hit and hit.Position + Vector3.new(0, 2, 0) or at
-end
-
-local function walk(id, key)
-    local hum, root = humanoidRoot()
-    assert(hum, "karakter belum siap")
-    pcall(function() lp:RequestStreamAroundAsync(keyPos(key), 5) end)
-    for attempt = 1, 8 do
-        if walking ~= id then return end
-        local goal = goalFor(key)
-        local path = PathfindingService:CreatePath({AgentRadius = 2, AgentHeight = 5, AgentCanJump = true})
-        local ok = pcall(function() path:ComputeAsync(root.Position, goal) end)
-        if not ok or path.Status ~= Enum.PathStatus.Success then
-            wlog("Rute tidak ketemu (pintu tertutup / area terkunci?), jarak " .. math.floor((goal - root.Position).Magnitude))
-            return
-        end
-        wlog("Jalan, percobaan rute " .. attempt)
-        local stuck = false
-        for _, point in ipairs(path:GetWaypoints()) do
-            if walking ~= id then return end
-            if point.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
-            hum:MoveTo(point.Position)
-            local started = os.clock()
-            while walking == id do
-                local flat = (point.Position - root.Position) * Vector3.new(1, 0, 1)
-                if flat.Magnitude < 3 then break end
-                if os.clock() - started > 3 then stuck = true break end
-                task.wait(0.1)
-            end
-            if stuck then break end
-        end
-        if walking ~= id then return end
-        if not key:IsDescendantOf(workspace) then
-            wlog("Kunci sudah tidak ada")
-            return
-        end
-        if not stuck and (root.Position - keyPos(key)).Magnitude <= 10 then
-            local cam = workspace.CurrentCamera
-            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, keyPos(key))
-            wlog("Sampai, tekan E untuk ambil")
-            return
-        end
-        wlog("Tersangkut / belum sampai, hitung rute lagi")
-        hum.Jump = true
-        task.wait(0.5)
-    end
-    wlog("Menyerah setelah 8 rute")
-end
-
-walkBtn.Activated:Connect(function()
-    if walking ~= 0 then
-        stopWalk()
-        status.Text = "Dihentikan"
-        return
-    end
-    local lone, stacked = loneKeys()
-    if not lone[1] then
-        status.Text = "Tidak ada kunci sendirian (tumpukan: " .. stacked .. ")"
-        return
-    end
-    local id = os.clock()
-    walking = id
-    walkBtn.Text = "BERHENTI"
-    task.spawn(function()
-        local ok, err = pcall(walk, id, lone[1].obj)
-        if not ok then wlog("Error: " .. tostring(err)) end
-        if walking == id then
-            walking = 0
-            walkBtn.Text = "JALAN KE KUNCI"
-        end
-    end)
-end)
-
-scanBtn.Activated:Connect(scan)
-copyBtn.Activated:Connect(copy)
-local function cleanup()
-    stopWalk()
-    conn:Disconnect()
-    for obj in pairs(found) do
-        local h = obj:FindFirstChild("KeyOutline")
-        if h then h:Destroy() end
-    end
+local function stop()
+    alive, recording = false, false
+    genv.DetRemote = nil
+    for _, c in ipairs(conns) do c:Disconnect() end
     gui:Destroy()
 end
-closeBtn.Activated:Connect(cleanup)
+genv.DetStop = stop
+closeBtn.Activated:Connect(stop)
 
--- ===== update dari GitHub =====
-local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
-local updateBtn = make("TextButton", 8, 292, 304, 32, "UPDATE (" .. VERSION .. ")")
-
+recBtn.Activated:Connect(function()
+    if recording then
+        npcSnapshot()
+        recording = false
+        recBtn.Text = "MULAI REKAM"
+        status.Text = "Berhenti | " .. #lines .. " baris"
+    else
+        recording, start, counts = true, os.clock(), {}
+        recBtn.Text = "BERHENTI REKAM"
+        log("MULAI", "police=" .. tostring(station() and xyz(station():GetPivot().Position)))
+        npcSnapshot()
+    end
+end)
+copyBtn.Activated:Connect(function()
+    local ok = pcall(function() (setclipboard or toclipboard)("Perekam " .. VERSION .. "\n" .. table.concat(lines, "\n")) end)
+    status.Text = ok and ("Tersalin " .. #lines .. " baris") or "Clipboard tidak didukung"
+end)
+clearBtn.Activated:Connect(function()
+    lines, counts = {}, {}
+    box.Text = ""
+    status.Text = "Log dihapus"
+end)
 updateBtn.Activated:Connect(function()
     status.Text = "Mengambil versi terbaru..."
     local ok, err = pcall(function()
-        local source = game:HttpGet(URL .. "?t=" .. os.time())
-        local fn = assert(loadstring(source))
-        cleanup()
+        local fn = assert(loadstring(game:HttpGet(URL .. "?t=" .. os.time())))
+        stop()
         task.spawn(fn)
     end)
     if not ok then status.Text = "Update gagal: " .. tostring(err) end
 end)
 
-scan()
+-- ===== pintu =====
+local function doors()
+    local root = myRoot()
+    local list = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and d:GetAttribute("Locked") ~= nil then
+            list[#list + 1] = {door = d, dist = root and (d.Position - root.Position).Magnitude or 0}
+        end
+    end
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list
+end
+
+local function watchDoor(d)
+    if seenDoors[d] or not d:IsA("BasePart") or d:GetAttribute("Locked") == nil then return end
+    seenDoors[d] = true
+    for _, a in ipairs({"Locked", "Open"}) do
+        connect(d:GetAttributeChangedSignal(a), function()
+            if distTo(d.Position) <= 150 then
+                log("PINTU", xyz(d.Position) .. " " .. a .. "=" .. tostring(d:GetAttribute(a)) .. " jarak=" .. distTo(d.Position))
+            end
+        end)
+    end
+end
+
+doorBtn.Activated:Connect(function()
+    marks:ClearAllChildren()
+    local list, locked = doors(), 0
+    for i, t in ipairs(list) do
+        local isLocked = t.door:GetAttribute("Locked")
+        if isLocked then locked = locked + 1 end
+        if i <= 30 then
+            local h = Instance.new("Highlight")
+            h.Adornee = t.door
+            h.FillTransparency = 0.6
+            h.FillColor = isLocked and Color3.fromRGB(255, 40, 40) or Color3.fromRGB(40, 255, 80)
+            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            h.Parent = marks
+        end
+    end
+    status.Text = "Pintu: " .. #list .. " | terkunci: " .. locked
+end)
+
+local opening = false
+openBtn.Activated:Connect(function()
+    if opening then return end
+    local root = myRoot()
+    if not root then return end
+    local best, bestDist
+    for _, t in ipairs(doors()) do
+        for _, d in ipairs(t.door:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Enabled and d.Parent:IsA("BasePart")
+                and (d.ActionText == "Open" or d.ActionText == "Pick Lock" or d.ActionText == "Unlock") then
+                local dist = (d.Parent.Position - root.Position).Magnitude
+                if dist <= d.MaxActivationDistance and (not bestDist or dist < bestDist) then
+                    best, bestDist = d, dist
+                end
+            end
+        end
+    end
+    if not best then
+        status.Text = "Tidak ada pintu dalam jangkauan (picklock dipegang?)"
+        return
+    end
+    opening = true
+    status.Text = best.ActionText .. "..."
+    pcall(function()
+        best:InputHoldBegin()
+        task.wait(best.HoldDuration + 0.3)
+        best:InputHoldEnd()
+    end)
+    opening = false
+end)
+
+-- ===== perekam gerakan dan game =====
+local function inputName(i)
+    if i.UserInputType == Enum.UserInputType.Keyboard then return i.KeyCode.Name end
+    if i.UserInputType == Enum.UserInputType.MouseButton1 then return "klik kiri" end
+    if i.UserInputType == Enum.UserInputType.Touch then return "sentuh" end
+end
+connect(UIS.InputBegan, function(i)
+    local n = inputName(i)
+    if not n then return end
+    local char = lp.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    local cam = workspace.CurrentCamera
+    local extra = ""
+    if n == "klik kiri" or n == "sentuh" then
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {char}
+        local hit = workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * 30, params)
+        if hit then
+            extra = " arah=" .. hit.Instance:GetFullName() .. " jarak=" .. distTo(hit.Position) .. " bahan=" .. hit.Material.Name
+        end
+    end
+    log("TEKAN", n .. " alat=" .. (tool and tool.Name or "-") .. extra)
+end)
+connect(UIS.InputEnded, function(i)
+    local n = inputName(i)
+    if n == "LeftShift" or n == "C" then log("LEPAS", n) end
+end)
+connect(PPS.PromptTriggered, function(p)
+    log("PROMPT", p.ActionText .. " " .. p.ObjectText .. " | " .. p.Parent:GetFullName())
+end)
+
+local function watchRemote(r)
+    if r:IsA("RemoteEvent") then
+        connect(r.OnClientEvent, function(...)
+            log("SERVER", r.Name .. " " .. short({...}), "srv" .. r.Name)
+        end)
+    end
+end
+for _, d in ipairs(RS:GetDescendants()) do watchRemote(d) end
+connect(RS.DescendantAdded, watchRemote)
+
+local function watchSound(d)
+    if d:IsA("Sound") then
+        connect(d.Played, function()
+            local p = d.Parent
+            if p and p:IsA("BasePart") and distTo(p.Position) <= 60 then
+                log("SUARA", d.Name .. " di " .. p:GetFullName(), "snd" .. d.Name)
+            end
+        end)
+    end
+end
+local function watchAll(d)
+    if d:IsA("Humanoid") then addNpc(d) end
+    watchDoor(d)
+    watchSound(d)
+end
+for _, d in ipairs(workspace:GetDescendants()) do pcall(watchAll, d) end
+connect(workspace.DescendantAdded, function(d)
+    task.wait(0.5)
+    watchAll(d)
+end)
+
+local function watchSelf(obj, label)
+    connect(obj.AttributeChanged, function(a)
+        log(label, a .. "=" .. short(obj:GetAttribute(a)), label .. a)
+    end)
+end
+watchSelf(lp, "PEMAIN")
+if lp.Character then watchSelf(lp.Character, "KARAKTER") end
+connect(lp.CharacterAdded, function(c) watchSelf(c, "KARAKTER") end)
+
+-- posisimu tiap 1 detik, polisi keluar/masuk dan bergerak
+task.spawn(function()
+    local tick = 0
+    while alive do
+        task.wait(1)
+        tick = tick + 1
+        pcall(function()
+            if not recording then return end
+            local root, hum = myRoot()
+            if root and hum then
+                local speed = (root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude
+                if speed > 1 then
+                    log("GERAK", string.format("%s laju=%.0f diPolice=%s", xyz(root.Position), speed, tostring(inStation(root.Position))))
+                end
+            end
+            for model, n in pairs(npcs) do
+                local r = model:FindFirstChild("HumanoidRootPart")
+                if r and model.Parent and distTo(r.Position) <= 250 then
+                    local inside = inStation(r.Position)
+                    if n.inside ~= nil and inside ~= n.inside then
+                        log("NPC-" .. (inside and "MASUK" or "KELUAR"), model.Name .. " " .. xyz(r.Position) .. " jarakKamu=" .. distTo(r.Position))
+                    end
+                    n.inside = inside
+                    if tick % 3 == 0 and n.last and (r.Position - n.last).Magnitude > 6 then
+                        log("NPC-GERAK", model.Name .. " " .. xyz(r.Position) .. " laju=" .. math.floor(n.hum.WalkSpeed) .. " jarakKamu=" .. distTo(r.Position), "gerak" .. model:GetFullName())
+                        n.last = r.Position
+                    end
+                    n.last = n.last or r.Position
+                end
+            end
+        end)
+    end
+end)
+
+-- kiriman ke server (kalau executor mendukung)
+genv.DetRemote = function(method, remote, args)
+    log("KIRIM", remote.Name .. " " .. short(args), "out" .. remote.Name)
+end
+if not genv.DetHooked and hookmetamethod and getnamecallmethod then
+    genv.DetHooked = pcall(function()
+        local original
+        original = hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod()
+            if genv.DetRemote and (method == "FireServer" or method == "InvokeServer") then
+                task.defer(genv.DetRemote, method, self, {...})
+            end
+            return original(self, ...)
+        end)
+    end)
+end
