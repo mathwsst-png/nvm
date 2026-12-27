@@ -1,4 +1,4 @@
-local VERSION = "det-1.3"
+local VERSION = "det-1.5"
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
 
 -- Detektor: hanya MEREKAM cara kerja buka pintu / picklock, tidak menjalankan aksi apa pun.
@@ -242,7 +242,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(340, 420)
+frame.Size = UDim2.fromOffset(340, 500)
 frame.Position = UDim2.new(1, -350, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -441,7 +441,7 @@ lootBtn.Activated:Connect(function()
         local found = lootList()
         local out = {"===== LOOT: " .. #found .. " ====="}
         for i, t in ipairs(found) do
-            out[#out + 1] = string.format("%d. %s | %d stud | %s | %s", i, t.obj.Name, t.dist, t.how, t.obj:GetFullName())
+            out[#out + 1] = string.format("%d. %s | $%s | %d stud | %s | %s", i, t.obj.Name, tostring(t.obj:GetAttribute("Value") or "?"), t.dist, t.how, t.obj:GetFullName())
             if i <= 30 then
                 local h = Instance.new("Highlight")
                 h.Adornee = t.obj
@@ -473,6 +473,124 @@ lootBtn.Activated:Connect(function()
         status.Text = "Loot: " .. #found .. " | SALIN LOG untuk menyalin"
     end)
     if not ok then status.Text = "Error: " .. tostring(err) end
+end)
+
+-- ambil satu item terdekat: LootGrab lalu Stash, sama seperti menekan E
+local GRAB_RANGE = 10
+local grabBtn = make("TextButton", 8, 420, 324, 32, "AMBIL TERDEKAT")
+local grabbing = false
+grabBtn.Activated:Connect(function()
+    if grabbing then return end
+    grabbing = true
+    local ok, err = pcall(function()
+        local remotes = game:GetService("ReplicatedStorage").Remotes
+        local loot = workspace:FindFirstChild("Loot")
+        local best, bestDist
+        for _, c in ipairs(loot and loot:GetChildren() or {}) do
+            local dist = tonumber(distance(c))
+            if dist and dist <= GRAB_RANGE and (not bestDist or dist < bestDist) then
+                best, bestDist = c, dist
+            end
+        end
+        if not best then
+            status.Text = "Tidak ada loot dalam " .. GRAB_RANGE .. " stud"
+            return
+        end
+        local name = best.Name
+        status.Text = "Mengambil " .. name .. "..."
+        remotes.LootGrab:FireServer(best)
+        task.wait(0.4)
+        remotes.Hotbar:FireServer("Stash")
+        task.wait(0.8)
+        if best.Parent == loot then
+            status.Text = name .. " belum masuk tas (penuh / terlalu jauh?)"
+        else
+            status.Text = name .. " diambil"
+        end
+    end)
+    if not ok then status.Text = "Error: " .. tostring(err) end
+    grabbing = false
+end)
+
+-- AUTO AMBIL: arahkan titik tengah ke loot terdekat lalu ambil
+local RunService = game:GetService("RunService")
+local autoBtn = make("TextButton", 8, 460, 324, 32, "AUTO AMBIL: OFF")
+local auto = false
+
+local function visible(item, pos)
+    local cam = workspace.CurrentCamera
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {lp.Character}
+    local hit = workspace:Raycast(cam.CFrame.Position, pos - cam.CFrame.Position, params)
+    return not hit or hit.Instance == item or hit.Instance:IsDescendantOf(item)
+end
+
+local function aim(pos)
+    RunService:BindToRenderStep("DetAim", Enum.RenderPriority.Camera.Value + 1, function()
+        local cam = workspace.CurrentCamera
+        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
+    end)
+    task.wait(0.35)
+end
+
+local function autoLoop()
+    local skip, fails = {}, 0
+    while auto and alive do
+        local loot = workspace:FindFirstChild("Loot")
+        local best, bestDist, bestPos
+        for _, c in ipairs(loot and loot:GetChildren() or {}) do
+            local dist = tonumber(distance(c))
+            local pos = posOf(c)
+            if not skip[c] and pos and dist and dist <= GRAB_RANGE and (not bestDist or dist < bestDist)
+                and visible(c, pos) then
+                best, bestDist, bestPos = c, dist, pos
+            end
+        end
+        if best and not grabbing then
+            grabbing = true
+            status.Text = "Auto: " .. best.Name
+            aim(bestPos)
+            if auto and alive and best.Parent == loot then
+                local remotes = game:GetService("ReplicatedStorage").Remotes
+                remotes.LootGrab:FireServer(best)
+                task.wait(0.4)
+                remotes.Hotbar:FireServer("Stash")
+                task.wait(0.8)
+                if best.Parent == loot then
+                    skip[best] = true
+                    fails = fails + 1
+                    remotes.LootRelease:FireServer()
+                else
+                    fails = 0
+                end
+            end
+            RunService:UnbindFromRenderStep("DetAim")
+            grabbing = false
+            if fails >= 3 then
+                auto = false
+                status.Text = "Auto berhenti: 3x gagal (tas penuh?)"
+            end
+        end
+        task.wait(0.3)
+    end
+    autoBtn.Text = "AUTO AMBIL: OFF"
+end
+
+autoBtn.Activated:Connect(function()
+    auto = not auto
+    autoBtn.Text = auto and "AUTO AMBIL: ON" or "AUTO AMBIL: OFF"
+    if auto then
+        task.spawn(function()
+            local ok, err = pcall(autoLoop)
+            if not ok then
+                auto, grabbing = false, false
+                RunService:UnbindFromRenderStep("DetAim")
+                autoBtn.Text = "AUTO AMBIL: OFF"
+                status.Text = "Error: " .. tostring(err)
+            end
+        end)
+    end
 end)
 
 -- rekam item yang muncul / diambil dari folder Loot
