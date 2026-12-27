@@ -1,4 +1,4 @@
-local VERSION = "det-1.1"
+local VERSION = "det-1.3"
 local URL = "https://raw.githubusercontent.com/mathwsst-png/nvm/refs/heads/main/nvmx-main.lua"
 
 -- Detektor: hanya MEREKAM cara kerja buka pintu / picklock, tidak menjalankan aksi apa pun.
@@ -242,7 +242,7 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(340, 340)
+frame.Size = UDim2.fromOffset(340, 420)
 frame.Position = UDim2.new(1, -350, 0, 60)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.Active = true
@@ -316,6 +316,173 @@ updateBtn.Activated:Connect(function()
     end)
     if not ok then status.Text = "Update gagal: " .. tostring(err) end
 end)
+
+-- ===== detektor pintu =====
+local doorBtn = make("TextButton", 8, 340, 160, 32, "SCAN PINTU")
+local openBtn = make("TextButton", 172, 340, 160, 32, "BUKA TERDEKAT")
+local marks = Instance.new("Folder")
+marks.Name = "Marks"
+marks.Parent = gui
+
+local function doors()
+    local c = lp.Character
+    local me = c and c:GetPivot().Position
+    local list = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and d:GetAttribute("Locked") ~= nil then
+            list[#list + 1] = {door = d, dist = me and (d.Position - me).Magnitude or 0}
+        end
+    end
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list, me
+end
+
+doorBtn.Activated:Connect(function()
+    marks:ClearAllChildren()
+    local list = doors()
+    local locked = 0
+    for i, t in ipairs(list) do
+        local isLocked = t.door:GetAttribute("Locked")
+        if isLocked then locked = locked + 1 end
+        if i <= 30 then
+            local h = Instance.new("Highlight")
+            h.Adornee = t.door
+            h.FillTransparency = 0.6
+            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            h.FillColor = isLocked and Color3.fromRGB(255, 40, 40) or Color3.fromRGB(40, 255, 80)
+            h.Parent = marks
+            connect(t.door:GetAttributeChangedSignal("Locked"), function()
+                h.FillColor = t.door:GetAttribute("Locked") and Color3.fromRGB(255, 40, 40) or Color3.fromRGB(40, 255, 80)
+            end)
+        end
+    end
+    status.Text = "Pintu: " .. #list .. " | terkunci: " .. locked
+end)
+
+local opening = false
+openBtn.Activated:Connect(function()
+    if opening then return end
+    local list, me = doors()
+    if not me then return end
+    local best, bestDist, blocked
+    for _, t in ipairs(list) do
+        if t.door:GetAttribute("Locked") then
+            for _, d in ipairs(t.door:GetDescendants()) do
+                if d:IsA("ProximityPrompt") and d.Name == "LockPrompt" and d.Parent:IsA("BasePart") then
+                    local dist = (d.Parent.Position - me).Magnitude
+                    if dist <= d.MaxActivationDistance then
+                        if not d.Enabled then
+                            blocked = true
+                        elseif not bestDist or dist < bestDist then
+                            best, bestDist = d, dist
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not best then
+        status.Text = blocked and "Prompt kunci mati: pegang picklock dulu" or "Tidak ada pintu terkunci dalam jangkauan"
+        return
+    end
+    opening = true
+    status.Text = "Membuka (" .. best.ActionText .. ")..."
+    pcall(function()
+        best:InputHoldBegin()
+        task.wait(best.HoldDuration + 0.3)
+        best:InputHoldEnd()
+    end)
+    task.wait(0.5)
+    local door = best.Parent.Parent
+    status.Text = door:GetAttribute("Locked") and "Masih terkunci" or "Pintu terbuka"
+    opening = false
+end)
+
+-- ===== detektor loot =====
+local lootBtn = make("TextButton", 8, 380, 324, 32, "SCAN LOOT")
+local lootMarks = Instance.new("Folder")
+lootMarks.Name = "LootMarks"
+lootMarks.Parent = gui
+
+local function lootList()
+    local found, seen = {}, {}
+    local function add(obj, how)
+        if not obj or seen[obj] or obj == workspace then return end
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl.Character and obj:IsDescendantOf(pl.Character) then return end
+        end
+        if not (obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Tool")) then return end
+        seen[obj] = true
+        found[#found + 1] = {obj = obj, how = how, dist = tonumber(distance(obj)) or 0}
+    end
+    local loot = workspace:FindFirstChild("Loot")
+    if loot then
+        for _, c in ipairs(loot:GetChildren()) do add(c, "Loot") end
+    end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("Tool") then
+            add(d, "Tool")
+        elseif d:IsA("ProximityPrompt") then
+            local a = d.ActionText:lower()
+            if a:find("pick up") or a:find("take") or a:find("grab") or a:find("steal") or a:find("collect") then
+                local part = d.Parent
+                if part and part:IsA("Attachment") then part = part.Parent end
+                add(part, "prompt " .. d.ActionText)
+            end
+        end
+    end
+    table.sort(found, function(a, b) return a.dist < b.dist end)
+    return found
+end
+
+lootBtn.Activated:Connect(function()
+    local ok, err = pcall(function()
+        lootMarks:ClearAllChildren()
+        local found = lootList()
+        local out = {"===== LOOT: " .. #found .. " ====="}
+        for i, t in ipairs(found) do
+            out[#out + 1] = string.format("%d. %s | %d stud | %s | %s", i, t.obj.Name, t.dist, t.how, t.obj:GetFullName())
+            if i <= 30 then
+                local h = Instance.new("Highlight")
+                h.Adornee = t.obj
+                h.FillColor = Color3.fromRGB(255, 0, 255)
+                h.OutlineColor = Color3.fromRGB(255, 255, 0)
+                h.FillTransparency = 0.4
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Parent = lootMarks
+                local part = t.obj:IsA("BasePart") and t.obj or t.obj:FindFirstChildWhichIsA("BasePart", true)
+                if part then
+                    local tag = Instance.new("BillboardGui")
+                    tag.Adornee = part
+                    tag.Size = UDim2.fromOffset(160, 20)
+                    tag.AlwaysOnTop = true
+                    tag.Parent = lootMarks
+                    local text = Instance.new("TextLabel")
+                    text.Size = UDim2.fromScale(1, 1)
+                    text.BackgroundTransparency = 1
+                    text.TextColor3 = Color3.fromRGB(255, 255, 0)
+                    text.TextStrokeTransparency = 0
+                    text.TextSize = 14
+                    text.Text = t.obj.Name .. " [" .. t.dist .. "]"
+                    text.Parent = tag
+                end
+            end
+        end
+        for _, line in ipairs(out) do lines[#lines + 1] = line end
+        box.Text = table.concat(out, "\n", 1, math.min(#out, 12))
+        status.Text = "Loot: " .. #found .. " | SALIN LOG untuk menyalin"
+    end)
+    if not ok then status.Text = "Error: " .. tostring(err) end
+end)
+
+-- rekam item yang muncul / diambil dari folder Loot
+local function watchLoot(folder)
+    if folder.Name ~= "Loot" then return end
+    connect(folder.ChildAdded, function(c) log("LOOT", "muncul: " .. path(c)) end)
+    connect(folder.ChildRemoved, function(c) log("LOOT", "hilang: " .. c.Name .. " " .. attributes(c)) end)
+end
+for _, c in ipairs(workspace:GetChildren()) do watchLoot(c) end
+connect(workspace.ChildAdded, watchLoot)
 
 -- ===== perekam =====
 connect(PPS.PromptShown, function(p)
