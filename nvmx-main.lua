@@ -1,4 +1,4 @@
-local VERSION = "tp-1.2"
+local VERSION = "tp-1.3"
 -- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -139,7 +139,7 @@ local function mark(d)
         obj = obj.Parent
     end
     if not obj or obj == workspace or found[obj] then return end
-    found[obj] = true
+    found[obj] = os.clock() -- waktu pertama terlihat
 
     local h = Instance.new("Highlight")
     h.Name = "KeyOutline"
@@ -226,6 +226,47 @@ local conn = workspace.DescendantAdded:Connect(function(d)
     end)
 end)
 
+-- ===== pilih kunci: hanya yang sendirian =====
+local STACK_RADIUS = 10 -- kunci lain dalam jarak ini (stud) = tumpukan, dilewati
+
+local function keyPos(obj)
+    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
+end
+
+-- daftar kunci sendirian, yang terbaru paling depan (seri: yang terdekat)
+local function loneKeys()
+    local char = lp.Character
+    if not char then return {}, 0 end
+    local me = char:GetPivot().Position
+    local all = {}
+    for obj, seen in pairs(found) do
+        if obj:IsDescendantOf(workspace) then
+            local held = false
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl.Character and obj:IsDescendantOf(pl.Character) then held = true end
+            end
+            if not held then
+                local pos = keyPos(obj)
+                all[#all + 1] = {obj = obj, pos = pos, seen = seen, dist = (pos - me).Magnitude}
+            end
+        end
+    end
+    local lone = {}
+    for _, a in ipairs(all) do
+        local stacked = false
+        for _, b in ipairs(all) do
+            if a ~= b and (a.pos - b.pos).Magnitude <= STACK_RADIUS then stacked = true break end
+        end
+        if not stacked then lone[#lone + 1] = a end
+    end
+    table.sort(lone, function(a, b)
+        local x, y = math.floor(a.seen / 3), math.floor(b.seen / 3)
+        if x ~= y then return x > y end
+        return a.dist < b.dist
+    end)
+    return lone, #all - #lone
+end
+
 -- ===== teleport ke kunci =====
 local tpBtn = make("TextButton", 8, 248, 304, 36, "TELEPORT KE KUNCI")
 local lastIndex = 0
@@ -234,21 +275,11 @@ tpBtn.Activated:Connect(function()
     local ok, err = pcall(function()
         local char = lp.Character
         assert(char, "karakter belum ada")
-        local me = char:GetPivot().Position
-        local keys = {}
-        for obj in pairs(found) do
-            local mine = obj:IsDescendantOf(char)
-            if obj:IsDescendantOf(workspace) and not mine then
-                local pos = obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
-                keys[#keys + 1] = {obj = obj, pos = pos, dist = (pos - me).Magnitude}
-            end
-        end
+        local keys, stacked = loneKeys()
         if #keys == 0 then
-            status.Text = "Belum ada kunci, tekan SCAN dulu"
+            status.Text = "Tidak ada kunci sendirian (tumpukan: " .. stacked .. ")"
             return
         end
-        -- urutan tetap, jadi tekan lagi untuk pindah ke kunci berikutnya
-        table.sort(keys, function(a, b) if a.pos.X ~= b.pos.X then return a.pos.X < b.pos.X end return a.pos.Z < b.pos.Z end)
         lastIndex = lastIndex % #keys + 1
         local key = keys[lastIndex]
         pcall(function() lp:RequestStreamAroundAsync(key.pos, 5) end)
@@ -265,29 +296,6 @@ local RunService = game:GetService("RunService")
 local autoBtn = make("TextButton", 8, 332, 304, 32, "AUTO KUNCI: OFF")
 local auto, target = false, nil
 
-local function keyPos(obj)
-    return obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
-end
-
--- kunci terdekat di map yang tidak sedang dipegang pemain
-local function nearestKey()
-    local char = lp.Character
-    if not char then return end
-    local me = char:GetPivot().Position
-    local best, bestDist
-    for obj in pairs(found) do
-        if obj:IsDescendantOf(workspace) then
-            local held = false
-            for _, pl in ipairs(Players:GetPlayers()) do
-                if pl.Character and obj:IsDescendantOf(pl.Character) then held = true end
-            end
-            local dist = (keyPos(obj) - me).Magnitude
-            if not held and (not bestDist or dist < bestDist) then best, bestDist = obj, dist end
-        end
-    end
-    return best
-end
-
 local function stopAuto()
     auto, target = false, nil
     RunService:UnbindFromRenderStep("KeyAim")
@@ -303,7 +311,8 @@ local function autoLoop()
         end
     end)
     while auto and gui.Parent do
-        local key = nearestKey()
+        local lone = loneKeys()
+        local key = lone[1] and lone[1].obj
         if key ~= target then tries = 0 end
         target = key
         local char = lp.Character
@@ -330,7 +339,7 @@ local function autoLoop()
                 status.Text = "Kunci bukan di folder Loot, hanya teleport"
             end
         else
-            status.Text = "Menunggu kunci..."
+            status.Text = "Menunggu kunci yang sendirian..."
         end
         task.wait(0.1)
     end
