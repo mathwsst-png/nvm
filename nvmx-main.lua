@@ -1,4 +1,4 @@
-local VERSION = "tp-1.4"
+local VERSION = "tp-1.5"
 -- Scan Helicopter Keys + teleport. Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -338,51 +338,83 @@ local function stopAuto()
 end
 
 local function autoLoop()
-    local tries, lastGrab, sides = 0, 0, nil
     RunService:BindToRenderStep("KeyAim", Enum.RenderPriority.Camera.Value + 1, function()
         if target and target:IsDescendantOf(workspace) then
             local cam = workspace.CurrentCamera
             cam.CFrame = CFrame.lookAt(cam.CFrame.Position, keyPos(target))
         end
     end)
-    while auto and gui.Parent do
-        local lone = loneKeys()
-        local key = lone[1] and lone[1].obj
-        if key ~= target then
-            tries = 0
-            sides = key and openSides(key)
-            lastGrab = os.clock() -- beri server waktu menerima posisi baru
-        end
-        target = key
+
+    local origin, sides
+    local tries, nextGrab, grabbing = 0, 0, false
+
+    local function hold(cf)
         local char = lp.Character
-        if key and char then
-            local root = char:FindFirstChild("HumanoidRootPart")
-            if root then root.AssemblyLinearVelocity = Vector3.zero end
-            -- gagal 3x: coba sisi terbuka berikutnya
-            char:PivotTo(frontCFrame(key, sides[math.floor(tries / 3) % 4 + 1]))
-            local loot = workspace:FindFirstChild("Loot")
-            if key.Parent == loot and os.clock() - lastGrab > 1.2 then
-                lastGrab = os.clock()
-                tries = tries + 1
-                status.Text = "Ambil kunci, percobaan " .. tries
-                local remotes = game:GetService("ReplicatedStorage").Remotes
-                remotes.LootGrab:FireServer(key)
-                task.wait(0.4)
-                remotes.Hotbar:FireServer("Stash")
-                task.wait(0.6)
-                if key.Parent == loot then
-                    remotes.LootRelease:FireServer()
-                else
-                    status.Text = "Kunci sudah tidak di map, cek tas"
-                end
-            elseif key.Parent ~= loot then
-                status.Text = "Kunci bukan di folder Loot, hanya teleport"
-            end
-        else
-            status.Text = "Menunggu kunci yang sendirian..."
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
         end
-        task.wait(0.1)
+        char:PivotTo(cf)
     end
+
+    local function goBack()
+        if origin then hold(origin) end
+        origin = nil
+    end
+
+    local ok, err = pcall(function()
+        while auto and gui.Parent do
+            local loot = workspace:FindFirstChild("Loot")
+            if target and target.Parent ~= loot then
+                -- kunci sudah tidak di map: tunggu sebentar, baru pulang ke posisi awal
+                target = nil
+                task.wait(0.8)
+                goBack()
+                status.Text = "Kunci terambil, kembali ke posisi awal"
+                task.wait(1.5)
+            elseif not target then
+                local lone = loneKeys()
+                local key = lone[1] and lone[1].obj
+                local char = lp.Character
+                if key and key.Parent == loot and char then
+                    target = key
+                    origin = char:GetPivot()
+                    sides = openSides(key)
+                    tries, nextGrab = 0, os.clock() + 1
+                else
+                    status.Text = "Menunggu kunci yang sendirian..."
+                    task.wait(0.3)
+                end
+            else
+                -- tetap di depan kunci yang sama sampai terambil
+                hold(frontCFrame(target, sides[math.floor(tries / 5) % 4 + 1]))
+                if not grabbing and os.clock() >= nextGrab then
+                    grabbing = true
+                    tries = tries + 1
+                    status.Text = "Ambil kunci, percobaan " .. tries
+                    local key = target
+                    task.spawn(function()
+                        pcall(function()
+                            local remotes = game:GetService("ReplicatedStorage").Remotes
+                            remotes.LootGrab:FireServer(key)
+                            task.wait(0.4)
+                            remotes.Hotbar:FireServer("Stash")
+                            task.wait(0.8)
+                            if key.Parent == loot then remotes.LootRelease:FireServer() end
+                        end)
+                        nextGrab = os.clock() + 0.6
+                        grabbing = false
+                    end)
+                end
+                RunService.Heartbeat:Wait()
+            end
+        end
+    end)
+    target = nil
+    goBack() -- dimatikan di tengah jalan: tetap pulang
+    if not ok then error(err) end
 end
 
 autoBtn.Activated:Connect(function()
