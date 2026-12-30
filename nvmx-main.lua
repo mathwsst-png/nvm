@@ -623,6 +623,12 @@ do
             return area
         end, 90)
         if not area then return false, "Police Station tidak ditemukan" end
+        N.rescan = function() scan(mn, mx) end
+        N.keys = function()
+            local list = {}
+            for inst in pairs(marks) do list[#list + 1] = inst end
+            return list
+        end
 
         local t0, hits = os.clock(), 0
         while N.active() do
@@ -687,7 +693,8 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.2 (31-12-2026)"
+    local VERSI = "v2.3 (31-12-2026)"
+    local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local JARAK_PINTU = 8 -- stud; sedekat ini kamera dikunci ke prompt pintu
     local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
     local Run = game:GetService("RunService")
@@ -1022,6 +1029,92 @@ do
         return done
     end
 
+    -- ===== ambil Helikey =====
+    local keyTarget = nil -- kunci yang sedang dikunci kamera
+    local tried = {}
+
+    local function keyPos(k)
+        if k:IsA("BasePart") then return k.Position end
+        if k:IsA("Model") then return k:GetPivot().Position end
+        local part = k:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position or nil
+    end
+
+    -- sudah diambil = hilang dari dunia atau pindah ke karakter / tas
+    local function taken(k)
+        return not k:IsDescendantOf(workspace) or (lp.Character ~= nil and k:IsDescendantOf(lp.Character))
+    end
+
+    local function keyPrompt(k)
+        local own = k:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if own then return own end
+        local target, best, bestD = keyPos(k), nil, 5
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Parent then
+                local part = d.Parent
+                local pos = part:IsA("Attachment") and part.WorldPosition
+                    or (part:IsA("Model") and part:GetPivot().Position)
+                    or (part:IsA("BasePart") and part.Position)
+                local dist = pos and target and (pos - target).Magnitude
+                if dist and dist < bestD then best, bestD = d, dist end
+            end
+        end
+        return best
+    end
+
+    local function nearKey()
+        local _, hrp = N.getChar()
+        if not hrp or not N.keys then return nil end
+        for _, k in ipairs(N.keys()) do
+            local pos = not taken(k) and keyPos(k)
+            if pos and (pos - hrp.Position).Magnitude <= JARAK_KUNCI
+                and os.clock() - (tried[k] or -100) > 10 then
+                return k
+            end
+        end
+        return nil
+    end
+
+    local function pickupKey(k)
+        local hum, hrp = N.getChar()
+        if not hum then return end
+        local back = hrp.Position
+        tried[k] = os.clock()
+        keyTarget = k
+        log("Helikey dekat, ambil dulu")
+        local prompt = keyPrompt(k)
+        local reach = prompt and math.max(prompt.MaxActivationDistance - 2, 3) or 3
+        if keyPos(k) and (keyPos(k) - hrp.Position).Magnitude > reach then N.walkTo(keyPos(k), reach) end
+        hum, hrp = N.getChar()
+        if hum then hum:MoveTo(hrp.Position) end
+        task.wait(0.4)
+
+        for _ = 1, 3 do
+            if not playing or taken(k) then break end
+            local name = prompt and prompt.KeyboardKeyCode.Name or "E"
+            local hold = (prompt and prompt.HoldDuration or 0) + 0.5
+            sendKey(name, true)
+            local t0 = os.clock()
+            while playing and not taken(k) and os.clock() - t0 < hold do task.wait(0.1) end
+            sendKey(name, false)
+            task.wait(0.5)
+            if not taken(k) and prompt and prompt.Parent then -- cadangan kalau tombol tidak masuk
+                if type(fireproximityprompt) == "function" then
+                    pcall(fireproximityprompt, prompt)
+                else
+                    pcall(function() prompt:InputHoldBegin() end)
+                    task.wait(hold)
+                    pcall(function() prompt:InputHoldEnd() end)
+                end
+                task.wait(0.5)
+            end
+        end
+
+        log(taken(k) and "Helikey SUDAH diambil" or "Helikey belum terambil, coba lagi nanti")
+        keyTarget, camLook = nil, nil
+        if playing then N.walkTo(back, 3) end -- kembali ke rute
+    end
+
     local function findPromptAt(e)
         local target = Vector3.new(e.x, e.y, e.z)
         local best, bestD = nil, 8
@@ -1099,9 +1192,21 @@ do
             local lastHit, needPress = nil, false
             camLook = nil
             opened, doneSpots = {}, {}
+            keyTarget, tried = nil, {}
+            task.spawn(function() -- kunci yang baru termuat ikut terdeteksi
+                while playing and N.alive do
+                    if N.rescan then pcall(N.rescan) end
+                    task.wait(3)
+                end
+            end)
             local doors, door, lastScan, lastPick = {}, nil, -10, 0
             -- dipasang setelah kamera bawaan supaya arahnya tidak ditimpa
             Run:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+                local kp = keyTarget and keyTarget:IsDescendantOf(workspace) and keyPos(keyTarget)
+                if kp then
+                    setCam(lookTo(kp))
+                    return
+                end
                 if os.clock() - lastScan > 3 then lastScan, doors = os.clock(), doorPrompts() end
                 if os.clock() - lastPick > 0.2 then lastPick, door = os.clock(), nearestDoor(doors) end
                 -- saat memukul, arah rekaman yang dipakai
@@ -1119,6 +1224,9 @@ do
             for i, e in ipairs(route) do
                 local hum = N.getChar()
                 if not playing or not N.alive or not hum then break end
+                local k = nearKey()
+                if k then pickupKey(k) end
+                if not playing then break end
                 if e.k == "p" then
                     -- kalau sprint direkam lewat tombol di layar, pakai Shift
                     if not hasShift and e.fast ~= (held.LeftShift or false) then
@@ -1186,6 +1294,9 @@ do
                 end
                 prevT = e.t
             end
+            local lastKey = playing and nearKey()
+            if lastKey then pickupKey(lastKey) end
+            keyTarget = nil
             for key in pairs(held) do sendKey(key, false) end
             if mouse then sendClick(mouse.x, mouse.y, false) end
             Run:UnbindFromRenderStep(CAM_BIND)
