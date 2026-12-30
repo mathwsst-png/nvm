@@ -1,4 +1,4 @@
-local VERSION = "v1.8"
+local VERSION = "v1.9"
 -- Scan khusus Helicopter Keys (item, tool, NPC). Jalankan saat sudah di town.
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
@@ -194,6 +194,99 @@ local function mark(d)
     results[#results + 1] = line
     list.Text = report()
     print(line)
+    return obj
+end
+
+-- ===== lock arah ke key terbaru =====
+local RunService = game:GetService("RunService")
+local LOCK_TIME = 5       -- lama lock (detik)
+local HIDE_MARK = true    -- outline + label key hilang setelah lock selesai
+local LOCK_NAME = "HeliKeyLock"
+local lockId = 0
+local lockedHum, oldAutoRotate
+local seenSpots = {}
+
+local function restoreRotate()
+    if lockedHum then
+        lockedHum.AutoRotate = oldAutoRotate
+        lockedHum = nil
+    end
+end
+
+local function stopLock()
+    lockId = lockId + 1
+    RunService:UnbindFromRenderStep(LOCK_NAME)
+    restoreRotate()
+end
+
+local function isHeld(obj)
+    for _, pl in ipairs(Players:GetPlayers()) do
+        local c = pl.Character
+        if c and (obj == c or obj:IsDescendantOf(c)) then return true end
+    end
+    return false
+end
+
+-- key yang cuma ter-stream ulang di tempat sama tidak dianggap baru (2 menit)
+local function isNewSpot(pos)
+    local now = os.clock()
+    for _, s in ipairs(seenSpots) do
+        if now - s.time < 120 and (s.pos - pos).Magnitude < 4 then return false end
+    end
+    seenSpots[#seenSpots + 1] = {pos = pos, time = now}
+    return true
+end
+
+local function lockOn(obj)
+    if not obj.Parent or isHeld(obj) or not isNewSpot(obj:GetPivot().Position) then return end
+    stopLock() -- key yang lebih baru selalu menggantikan yang lama
+    local id = lockId
+    local finish = os.clock() + LOCK_TIME
+
+    RunService:BindToRenderStep(LOCK_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+        if id ~= lockId then return end
+        if os.clock() >= finish or not obj.Parent or isHeld(obj) then
+            stopLock()
+            status.Text = "Lock selesai, arah bebas lagi"
+            return
+        end
+        status.Text = string.format("LOCK key terbaru: %d dtk", math.ceil(finish - os.clock()))
+        local target = obj:GetPivot().Position
+
+        -- kamera berputar mengelilingi karakter, jarak zoom tetap
+        local cam = workspace.CurrentCamera
+        local focus = cam.Focus.Position
+        local zoom = (cam.CFrame.Position - focus).Magnitude
+        local dir = target - focus
+        if dir.Magnitude > 0.5 then
+            cam.CFrame = CFrame.lookAt(focus - dir.Unit * zoom, target)
+        end
+
+        -- badan ikut menghadap key (dilewati kalau sedang duduk/naik kendaraan)
+        local char = lp.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if hum and root and not hum.Sit then
+            if lockedHum ~= hum then
+                restoreRotate()
+                lockedHum, oldAutoRotate = hum, hum.AutoRotate
+                hum.AutoRotate = false
+            end
+            local flat = Vector3.new(target.X, root.Position.Y, target.Z)
+            if (flat - root.Position).Magnitude > 0.5 then
+                root.CFrame = CFrame.lookAt(root.Position, flat)
+            end
+        else
+            restoreRotate()
+        end
+    end)
+
+    if HIDE_MARK then
+        task.delay(LOCK_TIME, function()
+            local h = obj:FindFirstChild("KeyOutline")
+            if h then h:Destroy() end
+        end)
+    end
 end
 
 local busy = false
@@ -201,16 +294,33 @@ local function scan()
     if busy then return end
     busy = true
     status.Text = "Scanning..."
+    local fresh = {}
     pcall(function()
         loadArea()
         for _, d in ipairs(workspace:GetDescendants()) do
             pcall(function()
-                if isKey(d) then mark(d) end
+                if isKey(d) then
+                    local obj = mark(d)
+                    if obj then fresh[#fresh + 1] = obj end
+                end
             end)
         end
     end)
     list.Text = report()
     copy()
+    -- kalau beberapa key baru sekaligus, pilih yang paling dekat
+    pcall(function()
+        local char = lp.Character
+        local me = char and char:GetPivot().Position
+        local best, bestDist
+        for _, obj in ipairs(fresh) do
+            if obj.Parent and not isHeld(obj) then
+                local dist = me and (obj:GetPivot().Position - me).Magnitude or 0
+                if not best or dist < bestDist then best, bestDist = obj, dist end
+            end
+        end
+        if best then lockOn(best) end
+    end)
     busy = false
 end
 
@@ -219,9 +329,11 @@ local conn = workspace.DescendantAdded:Connect(function(d)
     task.wait(0.5)
     pcall(function()
         if isKey(d) then
-            local before = #results
-            mark(d)
-            if #results > before then copy() end
+            local obj = mark(d)
+            if obj then
+                copy()
+                lockOn(obj)
+            end
         end
     end)
 end)
@@ -392,6 +504,7 @@ scanBtn.Activated:Connect(scan)
 copyBtn.Activated:Connect(copy)
 local function cleanup()
     conn:Disconnect()
+    stopLock()
     for obj in pairs(found) do
         local h = obj:FindFirstChild("KeyOutline")
         if h then h:Destroy() end
