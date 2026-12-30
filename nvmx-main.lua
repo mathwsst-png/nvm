@@ -1,10 +1,12 @@
--- Benteng Reaktor: hologram cetakan (hanya di layar kamu) + auto build.
+-- Menara DNA (2 untai): hologram cetakan (hanya di layar kamu) + auto build.
 -- Cara pakai: berdiri di tengah base, hadap ke arah gerbang, jalankan.
 -- 1) Pilih rak (P)  2) Cari petak (Y)  3) Jalankan / Stop (X)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
 
+local TINGGI = 20     -- jumlah lapis (2 rak per lapis)
+local PUTARAN = 15    -- derajat putaran tiap lapis
 local STOK = 241      -- dihitung ulang otomatis dari rak yang terpasang di base
 local CARI = 80       -- radius pencarian dari posisimu (stud); kecilkan kalau base-mu kecil
 local TOLERANSI = 1.0 -- beda tinggi tanah maksimum dalam satu petak (stud)
@@ -12,68 +14,18 @@ local KOTAK = 3       -- ketelitian peta (stud)
 local CELAH = 0.1     -- jarak antar rak (stud)
 
 --== DESAIN (hitungan murni) ==--
--- x = kanan, z = depan (arah gerbang), yaw = putaran searah jarum jam
-local function desain(s, W, D)
+-- x = kanan, z = depan, yaw = putaran searah jarum jam
+local function desain(lapisan, W, D)
     local list = {}
-    local function add(bagian, lapis, x, z, yaw)
-        list[#list + 1] = {bagian = bagian, lapis = lapis, x = x, z = z, yaw = yaw}
-    end
-    local function bulat(v) return math.floor(v + 0.5) end
-    local nLuar = bulat(39 * s)
-    local nDalam = bulat(20 * s)
-    local tMenara = bulat(14 * s)
-    local lLuar = s >= 0.6 and 3 or 2
-
-    local tingkat
-    if s >= 0.9 then tingkat = {16, 9, 3, 1}
-    elseif s >= 0.65 then tingkat = {9, 4, 1}
-    else tingkat = {4, 1} end
-    local sisiDasar = math.sqrt(tingkat[1])
-
-    local function radius(slot) return (W + CELAH) / (2 * math.tan(math.pi / slot)) + D / 2 end
-    local slotD, slotL = nDalam + 3, nLuar + 3
-    local rPir = math.sqrt((sisiDasar * (W + CELAH) / 2) ^ 2 + (sisiDasar * (D + CELAH) / 2) ^ 2)
-    local rDalam = math.max(radius(slotD), rPir + D / 2 + 0.5)
-    local setengah = math.sqrt(W * W + D * D) / 2
-    local tepiDalam = math.sqrt((rDalam + D / 2) ^ 2 + (W / 2) ^ 2)
-    local rMenara = tepiDalam + setengah + 0.5
-    local rLuar = math.max(radius(slotL), rMenara + setengah + 0.5 + D / 2)
-
-    -- piramida
-    for t, jumlah in ipairs(tingkat) do
-        local kolom, baris
-        if jumlah == 3 then kolom, baris = 3, 1
-        else kolom = math.floor(math.sqrt(jumlah) + 0.5); baris = kolom end
-        local a = math.rad(45 * (t - 1))
-        for i = 1, kolom do
-            for j = 1, baris do
-                local x = (i - (kolom + 1) / 2) * (W + CELAH)
-                local z = (j - (baris + 1) / 2) * (D + CELAH)
-                add("Piramida", t, x * math.cos(a) + z * math.sin(a), -x * math.sin(a) + z * math.cos(a), a)
-            end
+    local jari = (W + D) / 2 -- jarak tengah rak dari poros menara
+    for l = 1, lapisan do
+        for u, nama in ipairs({"Untai A", "Untai B"}) do
+            local a = math.rad(PUTARAN * (l - 1)) + math.pi * (u - 1)
+            list[#list + 1] = {bagian = nama, lapis = l, x = jari * math.sin(a), z = jari * math.cos(a),
+                yaw = a + math.pi / 2} -- sisi panjang menghadap poros
         end
     end
-    -- ring dalam (lapis 2 menumpang di sambungan lapis 1)
-    local function ring(bagian, lapis, r, slot, pertama, jumlah)
-        local th = 2 * math.pi / slot
-        for i = 0, jumlah - 1 do
-            local a = th * (pertama + i)
-            add(bagian, lapis, r * math.sin(a), r * math.cos(a), a)
-        end
-    end
-    ring("Ring dalam", 1, rDalam, slotD, 2, nDalam)
-    ring("Ring dalam", 2, rDalam, slotD, 2.5, nDalam - 1)
-    -- menara DNA
-    for m = 0, 3 do
-        local a = math.rad(45 + 90 * m)
-        for l = 1, tMenara do
-            add("Menara", l, rMenara * math.sin(a), rMenara * math.cos(a), a + math.rad(15 * (l - 1)))
-        end
-    end
-    -- tembok luar
-    for l = 1, lLuar do ring("Tembok luar", l, rLuar, slotL, 2, nLuar) end
-
-    return list, math.sqrt((rLuar + D / 2) ^ 2 + (W / 2) ^ 2)
+    return list, math.sqrt((jari + W / 2) ^ 2 + (D / 2) ^ 2)
 end
 
 --== BAGIAN ROBLOX ==--
@@ -84,7 +36,7 @@ if lama then lama:Destroy() end
 folder.Parent = workspace.CurrentCamera
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "BentengGui"
+gui.Name = "BentengGui" -- nama sama supaya GUI lama terganti
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 999 -- di atas panel game
 local pg = lp:WaitForChild("PlayerGui")
@@ -101,7 +53,7 @@ status.TextSize = 14
 status.TextWrapped = true
 status.Text = "Tekan 'Pilih rak', lalu klik satu rak yang sudah terpasang."
 status.Parent = gui
-local function info(t) status.Text = t print("[Benteng] " .. t) end
+local function info(t) status.Text = t print("[DNA] " .. t) end
 
 local ukuran            -- Vector3(lebar, tinggi, dalam)
 local relatif           -- posisi pivot rak terhadap tengah kotaknya
@@ -122,7 +74,7 @@ end
 local sedangPilih = false
 local rencana, pusat, hadap, tanah
 local lapisAktif, lapisMax = 1, 1
-local FILTER = {"Semua", "Piramida", "Ring dalam", "Menara", "Tembok luar"}
+local FILTER = {"Semua", "Untai A", "Untai B"}
 local filterKe = 1
 local tandai = Instance.new("SelectionBox")
 tandai.Parent = folder
@@ -189,21 +141,19 @@ local function tampil()
     local W, H, D = ukuran.X, ukuran.Y, ukuran.Z
     local base = CFrame.lookAt(pusat, pusat + hadap)
     local warna = {
-        ["Piramida"] = Color3.fromRGB(255, 80, 80),
-        ["Ring dalam"] = Color3.fromRGB(255, 200, 60),
-        ["Menara"] = Color3.fromRGB(80, 255, 140),
-        ["Tembok luar"] = Color3.fromRGB(70, 170, 255),
+        ["Untai A"] = Color3.fromRGB(60, 230, 160),
+        ["Untai B"] = Color3.fromRGB(160, 140, 255),
     }
-    -- tinggi dasar: tiap rak bawah ikut tanahnya, piramida satu tinggi
+    -- tinggi dasar: satu untuk seluruh menara (tanah tertinggi di bawahnya)
     local dasarPir = -math.huge
     for _, r in ipairs(rencana) do
         local w = (base * CFrame.new(r.x, 0, -r.z)).Position
         r.y = tanah(w.X, w.Z) or pusat.Y
-        if r.bagian == "Piramida" then dasarPir = math.max(dasarPir, r.y) end
+        dasarPir = math.max(dasarPir, r.y)
     end
     local hitung = 0
     for _, r in ipairs(rencana) do
-        local dasar = r.bagian == "Piramida" and dasarPir or r.y
+        local dasar = dasarPir
         local c = base * CFrame.new(r.x, 0, -r.z) * CFrame.Angles(0, -r.yaw, 0)
         r.cf = c + Vector3.new(0, dasar + H / 2 + (r.lapis - 1) * H - c.Position.Y, 0)
     end
@@ -260,7 +210,7 @@ local function cari()
             local x, z = awal.X + ix * KOTAK, awal.Z + iz * KOTAK
             local y = tanah(x, z)
             if y then
-                local tinggi = H * 14
+                local tinggi = H * TINGGI
                 local isi = workspace:GetPartBoundsInBox(CFrame.new(x, y + 0.6 + tinggi / 2, z),
                     Vector3.new(KOTAK, tinggi, KOTAK), overlap)
                 if #isi == 0 then peta[ix][iz] = y end
@@ -299,8 +249,8 @@ local function cari()
         return bx, bz, by
     end
 
-    for persen = 100, 35, -5 do
-        local list, R = desain(persen / 100, W, D)
+    for lapisan = TINGGI, 4, -1 do
+        local list, R = desain(lapisan, W, D)
         if #list <= STOK then
             local bx, bz, beda = petakTerbaik(R)
             if bx then
@@ -309,16 +259,12 @@ local function cari()
                 local lv = root.CFrame.LookVector
                 hadap = Vector3.new(lv.X, 0, lv.Z).Unit
                 rencana, lapisAktif, lapisMax = list, 1, 1
-                local jml = {}
                 for _, r in ipairs(list) do
                     lapisMax = math.max(lapisMax, r.lapis)
-                    jml[r.bagian] = (jml[r.bagian] or 0) + 1
                 end
                 tampil()
-                local lap = string.format(
-                    "Skala %d%%, %d rak, diameter %.0f, beda tanah %.1f. Tembok %d/117, ring %d/39, menara %d/56, piramida %d/29.",
-                    persen, #list, R * 2, beda, jml["Tembok luar"], jml["Ring dalam"], jml["Menara"], jml["Piramida"])
-                info(lap)
+                info(string.format("Menara DNA %d lapis, %d rak. Rak %.1f x %.1f x %.1f. Beda tanah %.1f.",
+                    lapisan, #list, W, H, D, beda))
                 return
             end
         end
@@ -371,7 +317,7 @@ tombol("Kiri", function() geser(-1, 0) end)
 tombol("Kanan", function() geser(1, 0) end)
 
 --== AUTO BUILD ==--
-local URUT = {["Piramida"] = 1, ["Ring dalam"] = 2, ["Menara"] = 3, ["Tembok luar"] = 4}
+local URUT = {["Untai A"] = 1, ["Untai B"] = 2}
 
 local function cocok(rak, target)
     local c = rak:GetPivot()
@@ -412,7 +358,6 @@ local function rakSumber(terpakai, gagal, tujuan)
     return terbaik
 end
 
-local perluF = false
 local function tekanF(rak)
     local prompt
     for _, d in ipairs(rak:GetDescendants()) do
@@ -445,6 +390,58 @@ local function taruh(rak, target)
     return false, tostring(ok) .. " " .. tostring(a) .. " " .. tostring(b)
 end
 
+-- ada rak lain di posisi ini?
+local function rakDi(pos, kecuali)
+    for _, m in ipairs(daftarRak()) do
+        local d = m:GetPivot().Position - pos
+        if m ~= kecuali and math.abs(d.Y) < ukuran.Y * 0.5
+            and math.abs(d.X) < ukuran.X * 0.8 and math.abs(d.Z) < ukuran.Z * 0.8 then
+            return true
+        end
+    end
+    return false
+end
+
+-- lapis atas butuh rak di bawahnya
+local function adaTumpuan(pos)
+    for _, m in ipairs(daftarRak()) do
+        local d = m:GetPivot().Position - pos
+        if d.Y < -ukuran.Y * 0.5 and d.Y > -ukuran.Y * 1.5
+            and Vector3.new(d.X, 0, d.Z).Magnitude < math.max(ukuran.X, ukuran.Z) * 0.9 then
+            return true
+        end
+    end
+    return false
+end
+
+local function dekati(pos)
+    local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+    local mulai = os.clock()
+    while jalan and hum and akar() and os.clock() - mulai < 6 do
+        local d = akar().Position - pos
+        if Vector3.new(d.X, 0, d.Z).Magnitude < 8 then break end
+        hum:MoveTo(pos)
+        task.wait(0.2)
+    end
+    if hum and akar() then hum:MoveTo(akar().Position) end
+end
+
+-- coba langsung, lalu dari dekat tujuan, lalu lewat prompt "Reposition"
+local function pasang(rak, target)
+    local berhasil, pesan = taruh(rak, target)
+    if berhasil or not jalan then return berhasil, pesan end
+    dekati(target.Position)
+    if not jalan then return false, pesan end
+    berhasil, pesan = taruh(rak, target)
+    if berhasil or not jalan or not tekanF(rak) then return berhasil, pesan end
+    berhasil, pesan = taruh(rak, target)
+    if not berhasil then
+        local remote = game:GetService("ReplicatedStorage").Remotes.Furniture
+        task.spawn(pcall, remote.InvokeServer, remote, "Cancel", rak:GetAttribute("FurnitureId"))
+    end
+    return berhasil, pesan
+end
+
 local function bangun()
     local urutan = {}
     for _, r in ipairs(rencana) do urutan[#urutan + 1] = r end
@@ -464,38 +461,58 @@ local function bangun()
         end
     end
 
-    local gagal, beruntun = {}, 0
-    for i, r in ipairs(urutan) do
-        if not selesai[r] then
+    -- yang ditolak dicoba lagi di putaran berikutnya (mungkin tadinya terhalang)
+    for putaran = 1, 4 do
+        local maju, beruntun, gagalRak = 0, 0, {}
+        local tolak, terisi, atas, miring = 0, 0, 0, 0
+        for i, r in ipairs(urutan) do
             if not jalan then info("Dihentikan.") return end
-            local rak = akar() and rakSumber(terpakai, gagal, (r.cf * relatif).Position)
-            if not rak then info("Tidak ada rak yang bisa diambil lagi.") return end
-            local id, target = rak:GetAttribute("FurnitureId"), r.cf * relatif
-            lapisAktif = r.lapis
-            tampil()
-            info(string.format("Memasang %d/%d (lapis %d, %s)", i, #urutan, r.lapis, r.bagian))
-
-            local berhasil, pesan
-            if not perluF then berhasil, pesan = taruh(rak, target) end
-            if not berhasil and jalan and tekanF(rak) then
-                berhasil, pesan = taruh(rak, target)
-                if berhasil then perluF = true end
-            end
-
-            if berhasil then
-                terpakai[id], beruntun = true, 0
-            else
-                gagal[id], beruntun = true, beruntun + 1
-                warn("[Benteng] gagal: " .. tostring(pesan))
-                if beruntun >= 3 then
-                    info("Gagal 3x berturut-turut, berhenti. Jawaban server: " .. tostring(pesan))
-                    return
+            local target = r.cf * relatif
+            if not selesai[r] and (r.lapis == 1 or adaTumpuan(target.Position)) then
+                local lewati = {}
+                for id, n in pairs(gagalRak) do
+                    if n >= 2 then lewati[id] = true end
                 end
+                local rak = akar() and rakSumber(terpakai, lewati, target.Position)
+                if not rak then break end
+                local id = rak:GetAttribute("FurnitureId")
+                lapisAktif = r.lapis
+                tampil()
+                info(string.format("Putaran %d: %d/%d (lapis %d, %s)", putaran, i, #urutan, r.lapis, r.bagian))
+
+                local berhasil, pesan = pasang(rak, target)
+                if not jalan then info("Dihentikan.") return end
+                if berhasil then
+                    terpakai[id], selesai[r] = true, true
+                    maju, beruntun = maju + 1, 0
+                else
+                    gagalRak[id] = (gagalRak[id] or 0) + 1
+                    beruntun, tolak = beruntun + 1, tolak + 1
+                    local isi = rakDi(target.Position, rak)
+                    local serong = math.abs(math.deg(r.yaw) % 90 - 45) < 44
+                    if isi then terisi = terisi + 1 end
+                    if r.lapis > 1 then atas = atas + 1 end
+                    if serong then miring = miring + 1 end
+                    warn(string.format("[DNA] ditolak #%d lapis %d %s yaw=%.0f terisi=%s jawaban=%s",
+                        i, r.lapis, r.bagian, math.deg(r.yaw), tostring(isi), tostring(pesan)))
+                    if beruntun >= 12 then break end
+                end
+                task.wait(0.8)
             end
-            task.wait(0.8)
+        end
+
+        local sisa = 0
+        for _, r in ipairs(urutan) do
+            if not selesai[r] then sisa = sisa + 1 end
+        end
+        if sisa == 0 then info("Selesai, semua terpasang.") return end
+        if maju == 0 then
+            info(string.format("Berhenti, sisa %d. Ditolak %d: terisi %d, lapis atas %d, serong %d.",
+                sisa, tolak, terisi, atas, miring))
+            return
         end
     end
-    info("Selesai. Tekan X lagi untuk mengulang yang terlewat.")
+    info("4 putaran selesai. Tekan X untuk mengulang sisanya.")
 end
 
 local tombolJalan
