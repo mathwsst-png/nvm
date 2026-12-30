@@ -631,7 +631,19 @@ do
             -- harus terdeteksi 2 kali berturut-turut
             hits = (inside + other > 0) and hits + 1 or 0
             if hits >= 2 then
-                for inst in pairs(marks) do N.log("Kunci: " .. inst:GetFullName()) end
+                -- catat objek yang dianggap kunci, di layar dan di file nvmx_kunci.txt
+                local report = {}
+                local _, me = N.getChar()
+                for inst in pairs(marks) do
+                    local p = posOf(inst)
+                    local parentName = inst.Parent and inst.Parent.Name or "?"
+                    N.log("Kunci: " .. parentName .. " > " .. inst.Name .. " (" .. inst.ClassName .. ")")
+                    report[#report + 1] = inst:GetFullName() .. " | " .. inst.ClassName
+                        .. " | posisi " .. tostring(p)
+                        .. " | jarak " .. tostring(p and me and math.floor((p - me.Position).Magnitude))
+                    print("[NVMX kunci] " .. report[#report])
+                end
+                pcall(function() writefile("nvmx_kunci.txt", table.concat(report, "\n")) end)
                 N.log("Helikey ADA, jalankan rekaman")
                 return true
             end
@@ -675,7 +687,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.1 (31-12-2026)"
+    local VERSI = "v2.2 (31-12-2026)"
     local JARAK_PINTU = 8 -- stud; sedekat ini kamera dikunci ke prompt pintu
     local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
     local Run = game:GetService("RunService")
