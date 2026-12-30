@@ -276,6 +276,53 @@ do
         return false
     end
 
+    local camLook = nil
+
+    local function setCam(look)
+        local cam = workspace.CurrentCamera
+        local focus = cam.Focus.Position
+        local dist = (cam.CFrame.Position - focus).Magnitude
+        cam.CFrame = CFrame.lookAt(focus - look * dist, focus)
+    end
+
+    -- tahan tombol prompt sampai benar-benar terpicu (pintu terkunci / lock pick)
+    local function holdPrompt(prompt)
+        local hum, hrp = N.getChar()
+        if not hum then return false end
+        hum:MoveTo(hrp.Position)
+        local part = prompt.Parent
+        local pos = part:IsA("Attachment") and part.WorldPosition
+            or (part:IsA("Model") and part:GetPivot().Position) or part.Position
+        camLook = (pos - workspace.CurrentCamera.CFrame.Position).Unit
+        setCam(camLook)
+        task.wait(0.5) -- tunggu prompt muncul di layar
+
+        local began, done = false, false
+        local c1 = prompt.PromptButtonHoldBegan:Connect(function() began = true end)
+        local c2 = prompt.Triggered:Connect(function() done = true end)
+        local key = prompt.KeyboardKeyCode.Name
+        for attempt = 1, 3 do
+            if done or not playing or not prompt.Parent or not prompt.Enabled then break end
+            log("tahan " .. key .. " " .. prompt.HoldDuration .. " dtk (percobaan " .. attempt .. ")")
+            began = false
+            sendKey(key, true)
+            task.wait(0.3)
+            local useKey = began
+            if not useKey then -- tombol tidak diterima, pakai cara langsung
+                sendKey(key, false)
+                pcall(function() prompt:InputHoldBegin() end)
+            end
+            local t0 = os.clock()
+            while playing and not done and os.clock() - t0 < prompt.HoldDuration + 1 do task.wait(0.1) end
+            if useKey then sendKey(key, false) else pcall(function() prompt:InputHoldEnd() end) end
+            task.wait(0.5)
+        end
+        c1:Disconnect()
+        c2:Disconnect()
+        log(done and "prompt berhasil ditahan" or "tahan prompt TIDAK terpicu")
+        return done
+    end
+
     local function findPromptAt(e)
         local target = Vector3.new(e.x, e.y, e.z)
         local best, bestD = nil, 8
@@ -298,7 +345,9 @@ do
             log("prompt '" .. e.text .. "' tidak ada / sudah terbuka, lewati")
             return
         end
-        if type(fireproximityprompt) == "function" then
+        if prompt.HoldDuration > 0 then
+            if not holdPrompt(prompt) then return end
+        elseif type(fireproximityprompt) == "function" then
             pcall(fireproximityprompt, prompt)
         else
             pcall(function() prompt:InputHoldBegin() end)
@@ -311,15 +360,6 @@ do
             if not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= e.text then break end
             task.wait(0.2)
         end
-    end
-
-    local camLook = nil
-
-    local function setCam(look)
-        local cam = workspace.CurrentCamera
-        local focus = cam.Focus.Position
-        local dist = (cam.CFrame.Position - focus).Magnitude
-        cam.CFrame = CFrame.lookAt(focus - look * dist, focus)
     end
 
     local function stopPlaying()
