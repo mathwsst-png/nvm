@@ -339,7 +339,7 @@ end
 -- ============================================================
 do
     local CONFIG = {
-        Version = "v0.3",
+        Version = "v0.4",
         ScriptUrl = "",     -- URL RAW GitHub file ini (bisa juga diisi lewat kotak di UI)
         BaseRadius = 40,    -- kunci sedekat ini (stud) dari Job Board dianggap milik base, disembunyikan
         AreaMargin = 12,
@@ -693,4 +693,326 @@ do
         task.wait(1)
         if N.alive and N.inTown() then N.start() end
     end)
+end
+
+-- ============================================================
+-- PART 3: rekam & putar rute (jalan, sprint, lompat, ganti item,
+-- drop, pintu/prompt, pakai tool). Rekaman disimpan ke file.
+-- ============================================================
+do
+    local genv = (getgenv and getgenv()) or _G
+    local N = genv.NVMX
+    local Players = game:GetService("Players")
+    local UIS = game:GetService("UserInputService")
+    local Http = game:GetService("HttpService")
+    local PPS = game:GetService("ProximityPromptService")
+    local lp = Players.LocalPlayer
+    local FILE = "nvmx_rute.json"
+
+    local route = genv.NVMXRoute or {}
+    local recording, playing = false, false
+    local conns, charConns = {}, {}
+
+    local GREEN, RED = Color3.fromRGB(60, 140, 70), Color3.fromRGB(170, 60, 60)
+    local BLUE, DARK = Color3.fromRGB(60, 110, 200), Color3.fromRGB(22, 22, 26)
+
+    -- ===== UI (di sebelah kanan panel utama) =====
+    local function place(o, y)
+        o.Position = UDim2.new(0, 250, 0.2, y)
+        return o
+    end
+    local recBtn = place(N.mk("TextButton", 0, 34, "REKAM", RED), 0)
+    local playBtn = place(N.mk("TextButton", 0, 28, "PUTAR", GREEN), 38)
+    local logBox = place(N.mk("TextLabel", 0, 130, "", DARK), 70)
+    logBox.Font = Enum.Font.Gotham
+    logBox.TextSize = 11
+    logBox.TextXAlignment = Enum.TextXAlignment.Left
+    logBox.TextYAlignment = Enum.TextYAlignment.Bottom
+    logBox.ClipsDescendants = true
+
+    local lines = {}
+    local function log(s)
+        lines[#lines + 1] = tostring(s)
+        if #lines > 9 then table.remove(lines, 1) end
+        logBox.Text = table.concat(lines, "\n")
+        print("[NVMX rute] " .. tostring(s))
+    end
+
+    -- ===== simpan & muat =====
+    local function counts(r)
+        local points, actions = 0, 0
+        for _, e in ipairs(r) do
+            if e.k == "p" then points = points + 1 else actions = actions + 1 end
+        end
+        return points, actions
+    end
+
+    -- simpan lalu baca ulang untuk memastikan isinya sama
+    local function save(quiet)
+        genv.NVMXRoute = route
+        local ok = pcall(function()
+            writefile(FILE, Http:JSONEncode(route))
+            assert(#Http:JSONDecode(readfile(FILE)) == #route)
+        end)
+        local p, a = counts(route)
+        if not ok then
+            log("GAGAL simpan ke file! Rekaman hanya di memori")
+        elseif not quiet then
+            log("TERSIMPAN & dicek: " .. p .. " titik, " .. a .. " aksi")
+        end
+    end
+
+    if #route == 0 then
+        pcall(function() route = Http:JSONDecode(readfile(FILE)) end)
+    end
+
+    -- ===== rekam =====
+    local ignored = {
+        W = true, A = true, S = true, D = true, Up = true, Down = true,
+        Left = true, Right = true, Space = true, Unknown = true,
+    }
+
+    local function add(entry, text)
+        if not recording then return end
+        entry.t = os.clock()
+        route[#route + 1] = entry
+        if text then log("#" .. #route .. " " .. text) end
+    end
+
+    local function watchChar(ch)
+        for _, c in ipairs(charConns) do c:Disconnect() end
+        charConns = {}
+        local hum = ch:WaitForChild("Humanoid", 10)
+        if not hum or not recording then return end
+
+        local function watchTool(tool)
+            if not tool:IsA("Tool") then return end
+            charConns[#charConns + 1] = tool.Activated:Connect(function()
+                add({ k = "use", name = tool.Name }, "pakai " .. tool.Name)
+            end)
+        end
+        for _, t in ipairs(ch:GetChildren()) do watchTool(t) end
+
+        charConns[#charConns + 1] = ch.ChildAdded:Connect(function(c)
+            if c:IsA("Tool") then
+                add({ k = "equip", name = c.Name }, "pegang " .. c.Name)
+                watchTool(c)
+            end
+        end)
+        charConns[#charConns + 1] = ch.ChildRemoved:Connect(function(c)
+            if not c:IsA("Tool") then return end
+            task.wait(0.2)
+            local bag = lp:FindFirstChildOfClass("Backpack")
+            if c.Parent ~= ch and c.Parent ~= bag and hum.Health > 0 then
+                add({ k = "drop", name = c.Name }, "DROP " .. c.Name)
+            end
+        end)
+        charConns[#charConns + 1] = hum.StateChanged:Connect(function(_, new)
+            if new == Enum.HumanoidStateType.Jumping then add({ k = "jump" }, "lompat") end
+        end)
+    end
+
+    local function stopRecording()
+        if not recording then return end
+        recording = false
+        for _, c in ipairs(conns) do c:Disconnect() end
+        for _, c in ipairs(charConns) do c:Disconnect() end
+        conns, charConns = {}, {}
+        recBtn.Text = "REKAM"
+        save()
+    end
+
+    local function onKey(input, down)
+        if input.UserInputType ~= Enum.UserInputType.Keyboard or UIS:GetFocusedTextBox() then return end
+        local key = input.KeyCode.Name
+        if ignored[key] or key == "E" then return end -- E dicatat lewat prompt
+        add({ k = "key", key = key, down = down }, (down and "tekan " or "lepas ") .. key)
+    end
+
+    local function startRecording()
+        if recording or playing then return end
+        local hum = N.getChar()
+        if not hum then log("Karakter belum siap") return end
+        recording, route, lines = true, {}, {}
+        recBtn.Text = "STOP & SIMPAN"
+        log("Merekam...")
+
+        conns[#conns + 1] = UIS.InputBegan:Connect(function(i) onKey(i, true) end)
+        conns[#conns + 1] = UIS.InputEnded:Connect(function(i) onKey(i, false) end)
+        conns[#conns + 1] = PPS.PromptTriggered:Connect(function(prompt, who)
+            local part = prompt.Parent
+            if who ~= lp or not part then return end
+            local pos = part:IsA("Attachment") and part.WorldPosition
+                or (part:IsA("Model") and part:GetPivot().Position)
+                or (part:IsA("BasePart") and part.Position)
+            if pos then
+                add({ k = "prompt", text = prompt.ActionText, x = pos.X, y = pos.Y, z = pos.Z },
+                    "prompt '" .. prompt.ActionText .. "' di " .. part.Name)
+            end
+        end)
+        conns[#conns + 1] = lp.CharacterAdded:Connect(watchChar)
+        task.spawn(watchChar, lp.Character)
+
+        local baseSpeed = hum.WalkSpeed
+        task.spawn(function()
+            local last, lastSave, n = nil, os.clock(), 0
+            while recording and N.alive do
+                local h, hrp = N.getChar()
+                if h and (not last or (hrp.Position - last).Magnitude >= 2) then
+                    last, n = hrp.Position, n + 1
+                    add({ k = "p", x = last.X, y = last.Y, z = last.Z, fast = h.WalkSpeed > baseSpeed * 1.15 },
+                        n % 10 == 0 and (n .. " titik jalan") or nil)
+                end
+                if os.clock() - lastSave > 5 then
+                    lastSave = os.clock()
+                    save(true)
+                end
+                task.wait(0.1)
+            end
+        end)
+    end
+
+    -- ===== putar =====
+    local function sendKey(name, down)
+        pcall(function()
+            game:GetService("VirtualInputManager"):SendKeyEvent(down, Enum.KeyCode[name], false, game)
+        end)
+    end
+
+    local function moveTo(pos)
+        local t0 = os.clock()
+        while playing and os.clock() - t0 < 4 do
+            local hum, hrp = N.getChar()
+            if not hum then return false end
+            local d = hrp.Position - pos
+            if Vector3.new(d.X, 0, d.Z).Magnitude < 2 then return true end
+            hum:MoveTo(pos)
+            if os.clock() - t0 > 1.5 then hum.Jump = true end
+            task.wait()
+        end
+        return false
+    end
+
+    local function findPromptAt(e)
+        local target = Vector3.new(e.x, e.y, e.z)
+        local best, bestD = nil, 8
+        for _, d in ipairs(workspace:GetDescendants()) do
+            local part = d:IsA("ProximityPrompt") and d.Parent
+            if part and d.ActionText == e.text then
+                local pos = part:IsA("Attachment") and part.WorldPosition
+                    or (part:IsA("Model") and part:GetPivot().Position)
+                    or (part:IsA("BasePart") and part.Position)
+                local dist = pos and (pos - target).Magnitude
+                if dist and dist < bestD then best, bestD = d, dist end
+            end
+        end
+        return best
+    end
+
+    local function doPrompt(e)
+        local prompt = findPromptAt(e)
+        if not prompt or not prompt.Enabled then
+            log("prompt '" .. e.text .. "' tidak ada / sudah terbuka, lewati")
+            return
+        end
+        if type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+        else
+            pcall(function() prompt:InputHoldBegin() end)
+            task.wait(prompt.HoldDuration + 0.15)
+            pcall(function() prompt:InputHoldEnd() end)
+        end
+        log("menunggu pintu/aksi (lock pick manual bila perlu)")
+        local t0 = os.clock()
+        while playing and os.clock() - t0 < 30 do
+            if not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= e.text then break end
+            task.wait(0.2)
+        end
+    end
+
+    local function stopPlaying()
+        playing = false
+    end
+
+    local function play()
+        if playing or recording then return end
+        if #route == 0 then log("Belum ada rekaman") return end
+        local first
+        for _, e in ipairs(route) do
+            if e.k == "p" then first = Vector3.new(e.x, e.y, e.z) break end
+        end
+        local _, hrp = N.getChar()
+        if not first or not hrp then log("Karakter / titik awal belum ada") return end
+        if (hrp.Position - first).Magnitude > 25 then
+            log("Terlalu jauh dari titik awal (" .. math.floor((hrp.Position - first).Magnitude) .. " stud)")
+            return
+        end
+
+        playing = true
+        playBtn.Text = "STOP PUTAR"
+        local hasShift = false
+        for _, e in ipairs(route) do
+            if e.k == "key" and e.key:find("Shift") then hasShift = true end
+        end
+
+        task.spawn(function()
+            local held, stuck, prevT = {}, 0, nil
+            for i, e in ipairs(route) do
+                local hum = N.getChar()
+                if not playing or not N.alive or not hum then break end
+                if e.k == "p" then
+                    -- kalau sprint direkam lewat tombol di layar, pakai Shift
+                    if not hasShift and e.fast ~= (held.LeftShift or false) then
+                        held.LeftShift = e.fast or nil
+                        sendKey("LeftShift", e.fast)
+                    end
+                    if moveTo(Vector3.new(e.x, e.y, e.z)) then stuck = 0 else stuck = stuck + 1 end
+                    if stuck >= 3 then log("Macet di langkah #" .. i .. ", berhenti") break end
+                else
+                    if prevT then task.wait(math.clamp(e.t - prevT, 0, 2)) end
+                    if e.k == "key" then
+                        held[e.key] = e.down or nil
+                        sendKey(e.key, e.down)
+                    elseif e.k == "jump" then
+                        hum.Jump = true
+                    elseif e.k == "equip" then
+                        local bag = lp:FindFirstChildOfClass("Backpack")
+                        local tool = bag and bag:FindFirstChild(e.name)
+                        if tool then hum:EquipTool(tool) end
+                        log("pegang " .. e.name)
+                    elseif e.k == "use" then
+                        local tool = lp.Character:FindFirstChild(e.name)
+                        if tool then tool:Activate() end
+                    elseif e.k == "drop" then
+                        -- drop dijalankan oleh tombol yang ikut terekam
+                        log("drop " .. e.name)
+                    elseif e.k == "prompt" then
+                        doPrompt(e)
+                    end
+                end
+                prevT = e.t
+            end
+            for key in pairs(held) do sendKey(key, false) end
+            playing = false
+            playBtn.Text = "PUTAR"
+            log("Putar selesai")
+        end)
+    end
+
+    recBtn.MouseButton1Click:Connect(function()
+        if recording then stopRecording() else startRecording() end
+    end)
+    playBtn.MouseButton1Click:Connect(function()
+        if playing then stopPlaying() else play() end
+    end)
+
+    local oldShutdown = N.shutdown
+    function N.shutdown()
+        stopRecording()
+        stopPlaying()
+        oldShutdown()
+    end
+
+    local p, a = counts(route)
+    log(p > 0 and ("Rekaman dimuat: " .. p .. " titik, " .. a .. " aksi") or "Belum ada rekaman")
 end
