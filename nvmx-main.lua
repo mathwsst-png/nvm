@@ -471,6 +471,19 @@ do
         return board ~= nil and (p - board).Magnitude <= CONFIG.BaseRadius
     end
 
+    -- kunci asli harus terlihat; titik spawn / tempat kunci yang kosong tidak dihitung
+    local function realKey(d)
+        local n = norm(d.Name)
+        for _, w in ipairs({ "spawn", "holder", "stand", "slot", "door", "lock", "sound", "gui" }) do
+            if string.find(n, w, 1, true) then return false end
+        end
+        if d:IsA("BasePart") then return d.Transparency < 0.95 end
+        for _, p in ipairs(d:GetDescendants()) do
+            if p:IsA("BasePart") and p.Transparency < 0.95 then return true end
+        end
+        return false
+    end
+
     -- ===== tanda di layar =====
     local overlay = Instance.new("ScreenGui")
     overlay.Name = "NVMXOverlay"
@@ -564,7 +577,7 @@ do
         board = board or genv.NVMXBoard
         for i, d in ipairs(workspace:GetDescendants()) do
             if i % 1500 == 0 then task.wait() end
-            if isKey(d) and d.Parent and not skip(d, board, mn, mx) then found[d] = true end
+            if isKey(d) and d.Parent and realKey(d) and not skip(d, board, mn, mx) then found[d] = true end
         end
         if not N.active() then return 0, 0 end
         for inst in pairs(marks) do
@@ -611,15 +624,18 @@ do
         end, 90)
         if not area then return false, "Police Station tidak ditemukan" end
 
-        local t0 = os.clock()
+        local t0, hits = os.clock(), 0
         while N.active() do
             local inside, other = scan(mn, mx)
             N.log("Police: " .. inside .. " | tempat lain: " .. other)
-            if inside + other > 0 then
+            -- harus terdeteksi 2 kali berturut-turut
+            hits = (inside + other > 0) and hits + 1 or 0
+            if hits >= 2 then
+                for inst in pairs(marks) do N.log("Kunci: " .. inst:GetFullName()) end
                 N.log("Helikey ADA, jalankan rekaman")
                 return true
             end
-            if retryOn and os.clock() - t0 >= CONFIG.ScanWait then
+            if retryOn and hits == 0 and os.clock() - t0 >= CONFIG.ScanWait then
                 clearMarks()
                 if not respawnToLobby() then return false, "tidak kembali ke lobby" end
                 N.again = true
@@ -659,7 +675,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.0 (31-12-2026)"
+    local VERSI = "v2.1 (31-12-2026)"
     local JARAK_PINTU = 8 -- stud; sedekat ini kamera dikunci ke prompt pintu
     local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
     local Run = game:GetService("RunService")
@@ -908,6 +924,17 @@ do
 
     local opened = {} -- pintu yang sudah diproses saat putar ini
 
+    local doneSpots = {} -- posisi pintu yang sudah dibuka
+
+    local function isDone(prompt, pos)
+        local text = string.lower(prompt.ActionText)
+        if text:find("close") or text:find("tutup") then return true end -- pintu sudah terbuka
+        for _, p in ipairs(doneSpots) do
+            if (p - pos).Magnitude < 6 then return true end
+        end
+        return false
+    end
+
     local function promptPos(prompt)
         local part = prompt.Parent
         if not part then return nil end
@@ -935,7 +962,7 @@ do
         for _, d in ipairs(list) do
             local pos = d.Parent and d.Enabled and not opened[d] and promptPos(d)
             local dist = pos and (pos - hrp.Position).Magnitude
-            if dist and dist <= bestD then best, bestD = d, dist end
+            if dist and dist <= bestD and not isDone(d, pos) then best, bestD = d, dist end
         end
         return best
     end
@@ -1059,7 +1086,7 @@ do
             local mouse = nil -- posisi klik yang sedang ditahan
             local lastHit, needPress = nil, false
             camLook = nil
-            opened = {}
+            opened, doneSpots = {}, {}
             local doors, door, lastScan, lastPick = {}, nil, -10, 0
             -- dipasang setelah kamera bawaan supaya arahnya tidak ditimpa
             Run:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
@@ -1067,8 +1094,8 @@ do
                 if os.clock() - lastPick > 0.2 then lastPick, door = os.clock(), nearestDoor(doors) end
                 -- saat memukul, arah rekaman yang dipakai
                 local fighting = mouse or (lastHit and os.clock() - lastHit < 1)
-                local pos = door and not fighting and promptPos(door)
-                if pos then
+                local pos = door and not fighting and not opened[door] and door.Enabled and promptPos(door)
+                if pos and not isDone(door, pos) then
                     setCam(lookTo(pos))
                     return
                 end
@@ -1140,6 +1167,9 @@ do
                         log("drop " .. e.name)
                     elseif e.k == "prompt" then
                         doPrompt(e)
+                        -- lepas kamera, jangan dikunci lagi ke pintu ini
+                        doneSpots[#doneSpots + 1] = Vector3.new(e.x, e.y, e.z)
+                        camLook = nil
                     end
                 end
                 prevT = e.t
