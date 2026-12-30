@@ -39,7 +39,7 @@ end
 local function semuaRak()
     local r = {}
     for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("Model") and d.Name == "Mining Rack" then r[d] = d:GetPivot() end
+        if d:IsA("Model") and d:GetAttribute("FurnitureKey") == "MiningRack" then r[d] = d:GetPivot() end
     end
     return r
 end
@@ -51,22 +51,44 @@ local c1 = PPS.PromptTriggered:Connect(function(p)
     if m then catat("  model: " .. m:GetFullName() .. " | pivot " .. teks(m:GetPivot()) .. " | " .. atribut(m)) end
 end)
 
+local BUANG = {Punch = true, AimPitch = true}
+local function rekam(self, m, ...)
+    if not aktif or (checkcaller and checkcaller()) then return end
+    local args = table.pack(...)
+    task.defer(function()
+        if BUANG[self.Name] then return end
+        local nama = self:GetFullName()
+        hitung[nama] = (hitung[nama] or 0) + 1
+        if hitung[nama] > 15 then return end
+        local r = {}
+        for i = 1, args.n do r[i] = teks(args[i]) end
+        catat(m .. " " .. nama .. " (" .. table.concat(r, " ; ") .. ")")
+    end)
+end
+
+-- cara panggil 1: remote:FireServer(...)
 local lamaHook
 lamaHook = hookmetamethod(game, "__namecall", function(self, ...)
     local m = getnamecallmethod()
-    if aktif and (m == "FireServer" or m == "InvokeServer") and not (checkcaller and checkcaller()) then
-        local args = table.pack(...)
-        task.defer(function()
-            local nama = self:GetFullName()
-            hitung[nama] = (hitung[nama] or 0) + 1
-            if hitung[nama] > 15 then return end -- buang remote yang spam
-            local r = {}
-            for i = 1, args.n do r[i] = teks(args[i]) end
-            catat(m .. " " .. nama .. " (" .. table.concat(r, " ; ") .. ")")
-        end)
-    end
+    if m == "FireServer" or m == "InvokeServer" then rekam(self, m, ...) end
     return lamaHook(self, ...)
 end)
+
+-- cara panggil 2: remote.FireServer(remote, ...), tidak tertangkap di rekaman pertama
+if hookfunction then
+    for kelas, m in pairs({RemoteEvent = "FireServer", RemoteFunction = "InvokeServer", UnreliableRemoteEvent = "FireServer"}) do
+        local ok, err = pcall(function()
+            local lama
+            lama = hookfunction(Instance.new(kelas)[m], function(self, ...)
+                rekam(self, m .. " (titik)", ...)
+                return lama(self, ...)
+            end)
+        end)
+        if not ok then catat("gagal hook " .. kelas .. ": " .. tostring(err)) end
+    end
+else
+    catat("tidak ada hookfunction")
+end
 
 print("[Rekam] mulai, pindahkan satu rak sekarang")
 game:GetService("StarterGui"):SetCore("SendNotification", {Title = "Rekam", Text = "Pindahkan 1 rak sekarang (60 detik)", Duration = 8})
@@ -81,6 +103,36 @@ for m, cf in pairs(akhir) do
 end
 for m, cf in pairs(awal) do
     if not akhir[m] then catat("RAK HILANG, posisi lama " .. teks(cf)) end
+end
+
+catat("=== DAFTAR REMOTE ===")
+for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+    if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+        catat(d.ClassName .. " " .. d:GetFullName())
+    end
+end
+
+catat("=== SCRIPT PENEMPATAN ===")
+local jumlah = 0
+for _, d in ipairs(game:GetDescendants()) do
+    local ok, cocok = pcall(function()
+        local n = d.Name:lower()
+        return (d:IsA("LocalScript") or d:IsA("ModuleScript")) and not d:FindFirstAncestor("CoreGui")
+            and not d:FindFirstAncestor("CorePackages")
+            and (n:find("furni") or n:find("placement") or n:find("reposition") or n:find("hideout"))
+    end)
+    if ok and cocok and jumlah < 120 then
+        catat("SCRIPT " .. d:GetFullName())
+        local bisa, isi = pcall(function() return decompile(d) end)
+        if bisa and type(isi) == "string" then
+            for baris in isi:gmatch("[^\n]+") do
+                if jumlah < 120 and (baris:find("FireServer") or baris:find("InvokeServer") or baris:find("Remotes")) then
+                    catat("   " .. baris:sub(1, 160))
+                    jumlah = jumlah + 1
+                end
+            end
+        end
+    end
 end
 
 local hasil = table.concat(log, "\n")
