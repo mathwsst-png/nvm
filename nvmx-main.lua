@@ -86,6 +86,7 @@ folder.Parent = workspace.CurrentCamera
 local gui = Instance.new("ScreenGui")
 gui.Name = "BentengGui"
 gui.ResetOnSpawn = false
+gui.DisplayOrder = 999 -- di atas panel game
 local pg = lp:WaitForChild("PlayerGui")
 if pg:FindFirstChild(gui.Name) then pg[gui.Name]:Destroy() end
 gui.Parent = pg
@@ -138,11 +139,7 @@ local function ukurRak(model)
     return Vector3.new(sumbu[1].s, t.s, sumbu[2].s)
 end
 
-UIS.InputBegan:Connect(function(input, diproses)
-    if not sedangPilih or diproses or not gui.Parent then return end
-    if input.UserInputType ~= Enum.UserInputType.MouseButton1
-        and input.UserInputType ~= Enum.UserInputType.Touch then return end
-    local ray = workspace.CurrentCamera:ScreenPointToRay(input.Position.X, input.Position.Y)
+local function pilih(ray)
     local p = params(RaycastParams)
     p.RespectCanCollide = false
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 500, p)
@@ -159,6 +156,13 @@ UIS.InputBegan:Connect(function(input, diproses)
     tandai.Adornee = m
     info(string.format("Rak '%s': %.2f x %.2f x %.2f (LxTxD). Kalau benar, tekan 'Cari petak'.",
         m.Name, u.X, u.Y, u.Z))
+end
+
+UIS.InputBegan:Connect(function(input, diproses)
+    if not sedangPilih or diproses or not gui.Parent then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1
+        and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    pilih(workspace.CurrentCamera:ScreenPointToRay(input.Position.X, input.Position.Y))
 end)
 
 local function tampil()
@@ -294,6 +298,7 @@ local function cari()
 end
 
 local nomor = 0
+local aksiTombol = {}
 local function tombol(teks, aksi)
     local b = Instance.new("TextButton")
     b.Size = UDim2.new(0, 106, 0, 30)
@@ -303,6 +308,7 @@ local function tombol(teks, aksi)
     b.TextColor3 = Color3.new(1, 1, 1)
     b.Parent = gui
     b.Activated:Connect(aksi)
+    aksiTombol[teks] = aksi
     nomor = nomor + 1
 end
 
@@ -334,3 +340,29 @@ tombol("Mundur", function() geser(0, -1) end)
 tombol("Hapus", function() folder:Destroy() gui:Destroy() end)
 tombol("Kiri", function() geser(-1, 0) end)
 tombol("Kanan", function() geser(1, 0) end)
+
+--== TOMBOL KEYBOARD (untuk mode FPP, kursor terkunci) ==--
+local bebas = Instance.new("TextButton") -- Modal = true melepas kunci mouse
+bebas.Size, bebas.Text, bebas.BackgroundTransparency = UDim2.new(0, 1, 0, 1), "", 1
+bebas.Modal = false
+bebas.Parent = gui
+
+local KUNCI = {
+    Y = "Cari petak", B = "Bagian", N = "Lapis -", M = "Lapis +", V = "Putar 15°",
+    T = "Maju", G = "Mundur", F = "Kiri", H = "Kanan",
+}
+UIS.InputBegan:Connect(function(input)
+    if not gui.Parent or UIS:GetFocusedTextBox() then return end
+    local k = input.KeyCode.Name
+    if k == "P" then
+        -- pilih rak yang ada di tengah layar (bidikan)
+        local v = workspace.CurrentCamera.ViewportSize
+        pilih(workspace.CurrentCamera:ViewportPointToRay(v.X / 2, v.Y / 2))
+    elseif k == "K" then
+        bebas.Modal = not bebas.Modal
+    elseif KUNCI[k] then
+        aksiTombol[KUNCI[k]]()
+    end
+end)
+
+info("Arahkan tengah layar ke satu rak lalu tekan P (atau 'Pilih rak' lalu klik).")
