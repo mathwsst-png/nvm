@@ -9,7 +9,8 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v1.4 (31-12-2026)"
+    local VERSI = "v1.5 (31-12-2026)"
+    local JARAK_PINTU = 8 -- stud; sedekat ini kamera dikunci ke prompt pintu
     local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
     local Run = game:GetService("RunService")
     local CAM_BIND = "NVMXKamera"
@@ -287,6 +288,45 @@ do
         cam.CFrame = CFrame.lookAt(focus - look * dist, focus)
     end
 
+    local opened = {} -- pintu yang sudah diproses saat putar ini
+
+    local function promptPos(prompt)
+        local part = prompt.Parent
+        if not part then return nil end
+        if part:IsA("Attachment") then return part.WorldPosition end
+        if part:IsA("Model") then return part:GetPivot().Position end
+        if part:IsA("BasePart") then return part.Position end
+        return nil
+    end
+
+    local function doorPrompts()
+        local list = {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                local name = string.lower(d:GetFullName() .. " " .. d.ObjectText .. " " .. d.ActionText)
+                if name:find("door") or name:find("pintu") then list[#list + 1] = d end
+            end
+        end
+        return list
+    end
+
+    local function nearestDoor(list)
+        local _, hrp = N.getChar()
+        if not hrp then return nil end
+        local best, bestD = nil, JARAK_PINTU
+        for _, d in ipairs(list) do
+            local pos = d.Parent and d.Enabled and not opened[d] and promptPos(d)
+            local dist = pos and (pos - hrp.Position).Magnitude
+            if dist and dist <= bestD then best, bestD = d, dist end
+        end
+        return best
+    end
+
+    -- arah supaya target tepat di titik tengah layar
+    local function lookTo(pos)
+        return (pos - workspace.CurrentCamera.Focus.Position).Unit
+    end
+
     -- tahan tombol prompt sampai benar-benar terpicu (pintu terkunci / lock pick)
     local function holdPrompt(prompt)
         local hum, hrp = N.getChar()
@@ -295,7 +335,7 @@ do
         local part = prompt.Parent
         local pos = part:IsA("Attachment") and part.WorldPosition
             or (part:IsA("Model") and part:GetPivot().Position) or part.Position
-        camLook = (pos - workspace.CurrentCamera.CFrame.Position).Unit
+        camLook = lookTo(pos)
         setCam(camLook)
         task.wait(0.5) -- tunggu prompt muncul di layar
 
@@ -347,6 +387,13 @@ do
             log("prompt '" .. e.text .. "' tidak ada / sudah terbuka, lewati")
             return
         end
+        local target = promptPos(prompt)
+        if target then
+            camLook = lookTo(target)
+            setCam(camLook)
+            task.wait(0.3)
+        end
+        opened[prompt] = true
         if prompt.HoldDuration > 0 then
             if not holdPrompt(prompt) then return end
         elseif type(fireproximityprompt) == "function" then
@@ -395,8 +442,19 @@ do
             local mouse = nil -- posisi klik yang sedang ditahan
             local lastHit, needPress = nil, false
             camLook = nil
+            opened = {}
+            local doors, door, lastScan, lastPick = {}, nil, -10, 0
             -- dipasang setelah kamera bawaan supaya arahnya tidak ditimpa
             Run:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+                if os.clock() - lastScan > 3 then lastScan, doors = os.clock(), doorPrompts() end
+                if os.clock() - lastPick > 0.2 then lastPick, door = os.clock(), nearestDoor(doors) end
+                -- saat memukul, arah rekaman yang dipakai
+                local fighting = mouse or (lastHit and os.clock() - lastHit < 1)
+                local pos = door and not fighting and promptPos(door)
+                if pos then
+                    setCam(lookTo(pos))
+                    return
+                end
                 if not camLook then return end
                 local now = workspace.CurrentCamera.CFrame.LookVector
                 local nextLook = now:Lerp(camLook, math.min(dt * 15, 1))
