@@ -9,6 +9,9 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
+    local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
+    local Run = game:GetService("RunService")
+    local CAM_BIND = "NVMXKamera"
 
     local parent
     pcall(function() if gethui then parent = gethui() end end)
@@ -74,7 +77,7 @@ do
     local function counts(r)
         local points, actions = 0, 0
         for _, e in ipairs(r) do
-            if e.k == "p" then points = points + 1 else actions = actions + 1 end
+            if e.k == "p" then points = points + 1 elseif e.k ~= "cam" then actions = actions + 1 end
         end
         return points, actions
     end
@@ -174,7 +177,14 @@ do
         if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
         local p = input.Position
         if down and onPanel(p) then return end
-        add({ k = "click", down = down, x = p.X, y = p.Y }, down and "klik kiri" or nil)
+        local e = { k = "click", down = down, x = p.X, y = p.Y }
+        local _, hrp = N.getChar()
+        if down and hrp then
+            local f, c = hrp.CFrame.LookVector, workspace.CurrentCamera.CFrame.LookVector
+            e.fx, e.fz = f.X, f.Z
+            e.lx, e.ly, e.lz = c.X, c.Y, c.Z
+        end
+        add(e, down and "klik kiri" or nil)
     end
 
     local function startRecording()
@@ -200,6 +210,15 @@ do
         end)
         conns[#conns + 1] = lp.CharacterAdded:Connect(watchChar)
         task.spawn(watchChar, lp.Character)
+
+        local lastLook
+        conns[#conns + 1] = Run.Heartbeat:Connect(function()
+            local look = workspace.CurrentCamera.CFrame.LookVector
+            if not lastLook or look:Dot(lastLook) < 0.9995 then
+                lastLook = look
+                add({ k = "cam", lx = look.X, ly = look.Y, lz = look.Z })
+            end
+        end)
 
         local baseSpeed = hum.WalkSpeed
         task.spawn(function()
@@ -294,6 +313,15 @@ do
         end
     end
 
+    local camLook = nil
+
+    local function setCam(look)
+        local cam = workspace.CurrentCamera
+        local focus = cam.Focus.Position
+        local dist = (cam.CFrame.Position - focus).Magnitude
+        cam.CFrame = CFrame.lookAt(focus - look * dist, focus)
+    end
+
     local function stopPlaying()
         playing = false
     end
@@ -323,6 +351,15 @@ do
         task.spawn(function()
             local held, stuck, prevT = {}, 0, nil
             local mouse = nil -- posisi klik yang sedang ditahan
+            local lastHit, needPress = nil, false
+            camLook = nil
+            -- dipasang setelah kamera bawaan supaya arahnya tidak ditimpa
+            Run:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+                if not camLook then return end
+                local now = workspace.CurrentCamera.CFrame.LookVector
+                local nextLook = now:Lerp(camLook, math.min(dt * 15, 1))
+                if nextLook.Magnitude > 0.01 then setCam(nextLook.Unit) end
+            end)
             for i, e in ipairs(route) do
                 local hum = N.getChar()
                 if not playing or not N.alive or not hum then break end
@@ -332,18 +369,44 @@ do
                         held.LeftShift = e.fast or nil
                         sendKey("LeftShift", e.fast)
                     end
-                    local shift = (held.LeftShift and "LeftShift") or (held.RightShift and "RightShift")
-                    local prev = route[i - 1]
-                    if not (prev and prev.k == "key") then shift = nil end -- cukup sekali setelah ditekan
+                    if lastHit then
+                        local _, root = N.getChar()
+                        if root then hum:MoveTo(root.Position) end
+                        while playing and os.clock() - lastHit < JEDA_PUKUL do task.wait(0.1) end
+                        lastHit = nil
+                        if not playing then break end
+                    end
+                    local shift = needPress and ((held.LeftShift and "LeftShift") or (held.RightShift and "RightShift"))
+                    needPress = false
                     if moveTo(Vector3.new(e.x, e.y, e.z), shift) then stuck = 0 else stuck = stuck + 1 end
                     if stuck >= 3 then log("Macet di langkah #" .. i .. ", berhenti") break end
                 else
-                    if prevT then task.wait(math.clamp(e.t - prevT, 0, 2)) end
-                    if e.k == "key" then
+                    local prev = route[i - 1]
+                    -- kamera saat berjalan tidak perlu ditunggu, supaya jalan tidak tersendat
+                    if prevT and not (e.k == "cam" and prev and prev.k == "p") then
+                        task.wait(math.clamp(e.t - prevT, 0, 2))
+                    end
+                    if e.k == "cam" then
+                        camLook = Vector3.new(e.lx, e.ly, e.lz)
+                    elseif e.k == "key" then
+                        if e.down and e.key:find("Shift") then needPress = true end
                         held[e.key] = e.down or nil
                         sendKey(e.key, e.down)
                     elseif e.k == "click" then
+                        if e.down then
+                            if e.lx then
+                                camLook = Vector3.new(e.lx, e.ly, e.lz)
+                                setCam(camLook)
+                            end
+                            local _, root = N.getChar()
+                            if root and e.fx then
+                                hum:MoveTo(root.Position)
+                                root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(e.fx, 0, e.fz))
+                            end
+                            task.wait(0.1)
+                        end
                         sendClick(e.x, e.y, e.down)
+                        lastHit = os.clock()
                         mouse = e.down and e or nil
                     elseif e.k == "jump" then
                         hum.Jump = true
@@ -354,7 +417,7 @@ do
                         log("pegang " .. e.name)
                     elseif e.k == "use" and not hasClick then -- hindari pukul dua kali
                         local tool = lp.Character:FindFirstChild(e.name)
-                        if tool then tool:Activate() end
+                        if tool then tool:Activate() lastHit = os.clock() end
                     elseif e.k == "drop" then
                         -- drop dijalankan oleh tombol yang ikut terekam
                         log("drop " .. e.name)
@@ -366,6 +429,7 @@ do
             end
             for key in pairs(held) do sendKey(key, false) end
             if mouse then sendClick(mouse.x, mouse.y, false) end
+            Run:UnbindFromRenderStep(CAM_BIND)
             playing = false
             playBtn.Text = "PUTAR"
             log("Putar selesai")
