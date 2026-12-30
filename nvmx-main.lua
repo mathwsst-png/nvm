@@ -267,7 +267,10 @@ do
                 local _, hrp = N.getChar()
                 return not visible(b) or (hrp and (hrp.Position - genv.NVMXBoard).Magnitude > 150)
             end, 5)
-            if done then return true end
+            if done then
+                genv.NVMXNight = true
+                return true
+            end
         end
         return false, "Start the night belum berhasil"
     end })
@@ -314,7 +317,12 @@ do
     end
 
     btn.MouseButton1Click:Connect(function()
-        if busy then N.running = false else N.start() end
+        if busy then
+            N.running = false
+        else
+            genv.NVMXNight = false -- MULAI = alur penuh dari lobby
+            N.start()
+        end
     end)
 
     function N.shutdown()
@@ -331,9 +339,9 @@ end
 -- ============================================================
 do
     local CONFIG = {
-        Version = "v0.2",
+        Version = "v0.3",
         ScriptUrl = "",     -- URL RAW GitHub file ini (bisa juga diisi lewat kotak di UI)
-        BaseRadius = 150,   -- kunci sejauh ini (stud) dari Job Board dianggap milik base, disembunyikan
+        BaseRadius = 40,    -- kunci sedekat ini (stud) dari Job Board dianggap milik base, disembunyikan
         AreaMargin = 12,
         ScanWait = 6,       -- detik sebelum memutuskan "tidak ada di Police"
         AutoRetry = true,   -- tidak ada di Police: respawn ke lobby lalu ulangi
@@ -410,7 +418,7 @@ do
         local u = getUrl()
         if type(q) ~= "function" or not string.find(u, "^https://") then return end
         pcall(q, 'if not game:IsLoaded() then game.Loaded:Wait() end; task.wait(2); '
-            .. 'local g = (getgenv and getgenv()) or _G; g.NVMXUrl = "' .. u .. '"; '
+            .. 'local g = (getgenv and getgenv()) or _G; g.NVMXUrl = "' .. u .. '"; g.NVMXNight = true; '
             .. 'loadstring(game:HttpGet("' .. u .. '?t=" .. os.time()))()')
     end
 
@@ -421,17 +429,8 @@ do
         return prompt ~= nil and hrp ~= nil and (pos - hrp.Position).Magnitude < 150
     end
 
-    local function policeExists()
-        for _, d in ipairs(workspace:GetDescendants()) do
-            if (d:IsA("Model") or d:IsA("Folder")) and string.find(norm(d.Name), "police", 1, true) then
-                return true
-            end
-        end
-        return false
-    end
-
     function N.inTown()
-        return not boardNear() and policeExists()
+        return genv.NVMXNight == true
     end
 
     -- ===== area Police Station =====
@@ -497,7 +496,7 @@ do
     end
 
     -- buang: bagian dari kunci yang sama, dipegang pemain, atau ada di base
-    local function skip(d)
+    local function skip(d, board, mn, mx)
         local cur = d.Parent
         while cur and cur ~= workspace do
             local n = norm(cur.Name)
@@ -507,8 +506,9 @@ do
             cur = cur.Parent
         end
         local p = posOf(d)
-        local board = genv.NVMXBoard
-        return not p or (board ~= nil and (p - board).Magnitude <= CONFIG.BaseRadius)
+        if not p then return true end
+        if mn and inBox(p, mn, mx) then return false end
+        return board ~= nil and (p - board).Magnitude <= CONFIG.BaseRadius
     end
 
     -- ===== tanda di layar =====
@@ -600,9 +600,11 @@ do
     -- satu putaran scan, mengembalikan jumlah kunci di Police dan di tempat lain
     local function scan(mn, mx)
         local found = {}
+        local _, board = N.findPrompt()
+        board = board or genv.NVMXBoard
         for i, d in ipairs(workspace:GetDescendants()) do
             if i % 1500 == 0 then task.wait() end
-            if isKey(d) and d.Parent and not skip(d) then found[d] = true end
+            if isKey(d) and d.Parent and not skip(d, board, mn, mx) then found[d] = true end
         end
         if not N.active() then return 0, 0 end
         for inst in pairs(marks) do
@@ -622,21 +624,26 @@ do
 
     local function respawnToLobby()
         N.log("Tidak ada di Police, respawn ke lobby...")
+        local old = lp.Character
         local hum = N.getChar()
         if hum then pcall(function() hum.Health = 0 end) end
-        pcall(function() lp.Character:BreakJoints() end)
-        task.wait(3)
-        return N.waitFor(boardNear, 60)
+        pcall(function() old:BreakJoints() end)
+        local ok = N.waitFor(function()
+            return lp.Character ~= old and N.getChar() and boardNear()
+        end, 60)
+        if ok then
+            genv.NVMXNight = false
+            task.wait(2)
+        end
+        return ok
     end
 
     -- ===== langkah PART 2 =====
     table.insert(N.steps, { name = "Scan Helicopter Keys", run = function()
         clearMarks()
         if not N.waitFor(N.getChar, 15) then return false, "karakter belum siap" end
-        N.log("Menunggu masuk town...")
-        if not N.waitFor(function() return N.getChar() and not boardNear() end, 60) then
-            return false, "belum masuk town"
-        end
+        N.log("Memuat town...")
+        task.wait(4)
         local area, mn, mx
         N.waitFor(function()
             area, mn, mx = findArea()
@@ -675,10 +682,15 @@ do
         oldShutdown()
     end
 
-    -- kalau sudah di town (setelah teleport / Update), langsung scan
+    local scanBtn = N.mk("TextButton", 186, 28, "SCAN SAJA (sudah di town)", GRAY)
+    scanBtn.MouseButton1Click:Connect(function()
+        genv.NVMXNight = true
+        N.start()
+    end)
+
+    -- lanjut scan otomatis setelah Update
     task.spawn(function()
-        if not game:IsLoaded() then game.Loaded:Wait() end
-        task.wait(2)
+        task.wait(1)
         if N.alive and N.inTown() then N.start() end
     end)
 end
