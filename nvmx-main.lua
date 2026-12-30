@@ -9,6 +9,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
+    local VERSI = "v1.4 (31-12-2026)"
     local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
     local Run = game:GetService("RunService")
     local CAM_BIND = "NVMXKamera"
@@ -56,6 +57,7 @@ do
         o.Position = UDim2.new(0, 250, 0.2, y)
         return o
     end
+    place(N.mk("TextLabel", 0, 20, "NVMX Rekam " .. VERSI, DARK), -22)
     local recBtn = place(N.mk("TextButton", 0, 34, "REKAM", RED), 0)
     local playBtn = place(N.mk("TextButton", 0, 28, "PUTAR", GREEN), 38)
     local logBox = place(N.mk("TextLabel", 0, 130, "", DARK), 70)
@@ -490,6 +492,7 @@ do
         gui:Destroy()
     end
 
+    log("Versi " .. VERSI)
     local p, a = counts(route)
     log(p > 0 and ("Rekaman dimuat: " .. p .. " titik, " .. a .. " aksi") or "Belum ada rekaman")
 end
