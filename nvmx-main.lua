@@ -624,6 +624,7 @@ do
         end, 90)
         if not area then return false, "Police Station tidak ditemukan" end
         N.rescan = function() scan(mn, mx) end
+        N.isKey = isKey
         N.keys = function()
             local list = {}
             for inst, m in pairs(marks) do
@@ -697,7 +698,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.5 (31-12-2026)"
+    local VERSI = "v2.6 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -1038,6 +1039,30 @@ do
     -- ===== ambil Helikey =====
     local keyTarget = nil -- kunci yang sedang dikunci kamera
     local tried = {}
+    local leave = {} -- kunci yang sudah diambil / di-drop, jangan disentuh lagi
+    local dropConn = nil
+
+    local function keyPosSafe(k)
+        if k:IsA("BasePart") then return k.Position end
+        if k:IsA("Model") then return k:GetPivot().Position end
+        local part = k:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position or nil
+    end
+
+    -- kunci yang tiba-tiba muncul di dekat karakter = hasil drop
+    local function watchDrops()
+        return workspace.DescendantAdded:Connect(function(d)
+            if not (N.isKey and N.isKey(d)) then return end
+            task.wait(0.1)
+            local _, hrp = N.getChar()
+            local pos = d.Parent and keyPosSafe(d)
+            if hrp and pos and (pos - hrp.Position).Magnitude <= 15
+                and not (lp.Character and d:IsDescendantOf(lp.Character)) then
+                leave[d] = true
+                log("Helikey di-drop, dibiarkan")
+            end
+        end)
+    end
 
     local function keyPos(k)
         if k:IsA("BasePart") then return k.Position end
@@ -1072,7 +1097,7 @@ do
         local _, hrp = N.getChar()
         if not hrp or not N.keys then return nil end
         for _, k in ipairs(N.keys()) do
-            local pos = not taken(k) and keyPos(k)
+            local pos = not leave[k] and not taken(k) and keyPos(k)
             if pos and (pos - hrp.Position).Magnitude <= JARAK_KUNCI
                 and os.clock() - (tried[k] or -100) > 10 then
                 return k
@@ -1151,6 +1176,7 @@ do
             end
         end
 
+        if taken(k) then leave[k] = true end
         log(taken(k) and "Helikey SUDAH diambil" or "Helikey belum terambil, coba lagi nanti")
         keyTarget, camLook = nil, nil
         if not alreadyDown then crouch(false) end -- berdiri lagi
@@ -1235,7 +1261,9 @@ do
             local lastHit, needPress = nil, false
             camLook = nil
             opened, doneSpots = {}, {}
-            keyTarget, tried = nil, {}
+            keyTarget, tried, leave = nil, {}, {}
+            if dropConn then dropConn:Disconnect() end
+            dropConn = watchDrops()
             task.spawn(function() -- kunci yang baru termuat ikut terdeteksi
                 while playing and N.alive do
                     if N.rescan then pcall(N.rescan) end
@@ -1340,6 +1368,7 @@ do
             local lastKey = playing and nearKey()
             if lastKey then pickupKey(lastKey, held) end
             keyTarget = nil
+            if dropConn then dropConn:Disconnect() dropConn = nil end
             for key in pairs(held) do sendKey(key, false) end
             if mouse then sendClick(mouse.x, mouse.y, false) end
             Run:UnbindFromRenderStep(CAM_BIND)
