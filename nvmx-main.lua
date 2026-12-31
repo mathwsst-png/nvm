@@ -726,7 +726,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v3.2 (01-01-2027)"
+    local VERSI = "v3.3 (01-01-2027)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -949,13 +949,26 @@ do
     local function moveTo(pos, shift)
         local t0 = os.clock()
         local pressed = false
-        while playing and os.clock() - t0 < 4 do
+        local checkT, checkPos, side = os.clock(), nil, 1
+        while playing and os.clock() - t0 < 2.5 do
             local hum, hrp = N.getChar()
             if not hum then return false end
             local d = hrp.Position - pos
             if Vector3.new(d.X, 0, d.Z).Magnitude < 2 then return true end
             hum:MoveTo(pos)
-            if os.clock() - t0 > 1.5 then hum.Jump = true end
+            -- terhalang (mis. daun pintu): mundur sedikit lalu geser, bergantian kiri/kanan
+            checkPos = checkPos or hrp.Position
+            if os.clock() - checkT > 0.5 then
+                if (hrp.Position - checkPos).Magnitude < 0.8 then
+                    log("terhalang, geser " .. (side > 0 and "kanan" or "kiri"))
+                    local ahead = Vector3.new(-d.X, 0, -d.Z).Unit
+                    local right = Vector3.new(-ahead.Z, 0, ahead.X)
+                    hum:MoveTo(hrp.Position + right * side * 3.5 - ahead * 1.5)
+                    task.wait(0.45)
+                    side = -side
+                end
+                checkT, checkPos = os.clock(), nil
+            end
             -- sebagian script lari hanya aktif kalau Shift ditekan saat sudah jalan
             if shift and not pressed and hum.MoveDirection.Magnitude > 0 then
                 pressed = true
@@ -1467,7 +1480,7 @@ do
                     local shift = needPress and ((held.LeftShift and "LeftShift") or (held.RightShift and "RightShift"))
                     needPress = false
                     if moveTo(Vector3.new(e.x, e.y, e.z), shift) then stuck = 0 else stuck = stuck + 1 end
-                    if stuck >= 3 then log("Macet di langkah #" .. i .. ", berhenti") break end
+                    if stuck >= 5 then log("Macet di langkah #" .. i .. ", berhenti") break end
                 else
                     local prev = route[i - 1]
                     -- kamera saat berjalan tidak perlu ditunggu, supaya jalan tidak tersendat
