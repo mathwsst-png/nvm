@@ -1286,6 +1286,9 @@ do
             N.walkTo(pos, prompt.MaxActivationDistance - 2)
         end
 
+        -- prompt yang harus ditahan tidak bisa dibuka dengan sekali tekan
+        if prompt.HoldDuration > 0 then holdPrompt(prompt) return end
+
         local text, fired = prompt.ActionText, false
         local conn = prompt.Triggered:Connect(function() fired = true end)
         local function worked()
