@@ -304,10 +304,21 @@ do
         busy, N.running = true, true
         btn.Text, btn.BackgroundColor3 = "STOP", RED
         task.spawn(function()
-            repeat
+            local putaran = 0
+            while N.active() do
+                putaran = putaran + 1
+                N.log("=== Putaran " .. putaran .. " ===")
                 N.again = false
-                if not runOnce() then break end
-            until not (N.again and N.active())
+                local ok = runOnce()
+                if not N.active() then break end
+                -- selesai atau gagal: kembali ke lobby lalu ulangi
+                if not N.again then
+                    N.log(ok and "Putaran selesai, respawn..." or "Gagal, respawn lalu coba lagi...")
+                    task.wait(5)
+                    if N.active() and N.respawn then pcall(N.respawn) end
+                end
+                task.wait(1)
+            end
             if not N.running and N.alive then N.log("Dihentikan") end
             busy = false
             if N.alive then reset() end
@@ -596,7 +607,6 @@ do
     end
 
     local function respawnToLobby()
-        N.log("Tidak ada Helikey di Police, respawn ke lobby...")
         local old = lp.Character
         local hum = N.getChar()
         if hum then pcall(function() hum.Health = 0 end) end
@@ -609,6 +619,11 @@ do
             task.wait(2)
         end
         return ok
+    end
+
+    function N.respawn()
+        clearMarks()
+        return respawnToLobby()
     end
 
     -- ===== langkah PART 2 =====
@@ -659,6 +674,7 @@ do
                 return true
             end
             if retryOn and hits == 0 and os.clock() - t0 >= CONFIG.ScanWait then
+                N.log("Tidak ada Helikey di Police, respawn ke lobby...")
                 clearMarks()
                 if not respawnToLobby() then return false, "tidak kembali ke lobby" end
                 N.again = true
@@ -698,7 +714,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.7 (31-12-2026)"
+    local VERSI = "v2.8 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
