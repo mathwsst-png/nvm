@@ -596,7 +596,7 @@ do
     end
 
     local function respawnToLobby()
-        N.log("Tidak ada Helikey, respawn ke lobby...")
+        N.log("Tidak ada Helikey di Police, respawn ke lobby...")
         local old = lp.Character
         local hum = N.getChar()
         if hum then pcall(function() hum.Health = 0 end) end
@@ -626,7 +626,9 @@ do
         N.rescan = function() scan(mn, mx) end
         N.keys = function()
             local list = {}
-            for inst in pairs(marks) do list[#list + 1] = inst end
+            for inst, m in pairs(marks) do
+                if m.inside then list[#list + 1] = inst end
+            end
             return list
         end
 
@@ -635,12 +637,13 @@ do
             local inside, other = scan(mn, mx)
             N.log("Police: " .. inside .. " | tempat lain: " .. other)
             -- harus terdeteksi 2 kali berturut-turut
-            hits = (inside + other > 0) and hits + 1 or 0
+            hits = (inside > 0) and hits + 1 or 0 -- hanya kunci di Police
             if hits >= 2 then
                 -- catat objek yang dianggap kunci, di layar dan di file nvmx_kunci.txt
                 local report = {}
                 local _, me = N.getChar()
-                for inst in pairs(marks) do
+                for inst, m in pairs(marks) do
+                  if m.inside then
                     local p = posOf(inst)
                     local parentName = inst.Parent and inst.Parent.Name or "?"
                     N.log("Kunci: " .. parentName .. " > " .. inst.Name .. " (" .. inst.ClassName .. ")")
@@ -648,9 +651,10 @@ do
                         .. " | posisi " .. tostring(p)
                         .. " | jarak " .. tostring(p and me and math.floor((p - me.Position).Magnitude))
                     print("[NVMX kunci] " .. report[#report])
+                  end
                 end
                 pcall(function() writefile("nvmx_kunci.txt", table.concat(report, "\n")) end)
-                N.log("Helikey ADA, jalankan rekaman")
+                N.log("Helikey ADA di Police, jalankan rekaman")
                 return true
             end
             if retryOn and hits == 0 and os.clock() - t0 >= CONFIG.ScanWait then
@@ -693,7 +697,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.4 (31-12-2026)"
+    local VERSI = "v2.5 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
