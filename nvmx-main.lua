@@ -698,7 +698,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.6 (31-12-2026)"
+    local VERSI = "v2.7 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -1200,33 +1200,104 @@ do
         return best
     end
 
+    local function isDoorPrompt(d)
+        local name = string.lower(d:GetFullName() .. " " .. d.ObjectText .. " " .. d.ActionText)
+        return name:find("door") ~= nil or name:find("pintu") ~= nil
+            or name:find("unlock") ~= nil or name:find("lockpick") ~= nil
+    end
+
+    local function isCloseText(text)
+        text = string.lower(text)
+        return text:find("close") ~= nil or text:find("tutup") ~= nil
+    end
+
+    -- pintu dicari dari posisinya, karena teksnya beda antara terkunci dan tidak
+    local function findDoorAt(e)
+        local target = Vector3.new(e.x, e.y, e.z)
+        local best, bestD = nil, 5
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Enabled and (isDoorPrompt(d) or d.ActionText == e.text) then
+                local pos = promptPos(d)
+                local dist = pos and (pos - target).Magnitude
+                if dist and dist < bestD then best, bestD = d, dist end
+            end
+        end
+        return best
+    end
+
+    local function equipLockpick()
+        local hum = N.getChar()
+        local bag = lp:FindFirstChildOfClass("Backpack")
+        if not hum then return end
+        for _, t in ipairs(bag and bag:GetChildren() or {}) do
+            local n = string.lower(t.Name):gsub("%s", "")
+            if t:IsA("Tool") and n:find("lockpick") then
+                local before = lp.Character:FindFirstChildOfClass("Tool")
+                hum:EquipTool(t)
+                log("pegang " .. t.Name)
+                task.wait(0.4)
+                return function() -- kembalikan barang sebelumnya
+                    hum:UnequipTools()
+                    if before and before.Parent == bag then hum:EquipTool(before) end
+                end
+            end
+        end
+    end
+
     local function doPrompt(e)
-        local prompt = findPromptAt(e)
-        if not prompt or not prompt.Enabled then
-            log("prompt '" .. e.text .. "' tidak ada / sudah terbuka, lewati")
-            return
+        local wantClose = isCloseText(e.text)
+        local exact = findPromptAt(e)
+        local door = exact and isDoorPrompt(exact) and exact or findDoorAt(e)
+        if not door or wantClose then
+            -- bukan pintu, atau rekaman memang menutup pintu: teks harus sama
+            if not exact or not exact.Enabled then
+                log("prompt '" .. e.text .. "' tidak ada, lewati")
+                return
+            end
+            door = exact
         end
-        local target = promptPos(prompt)
-        if target then
-            camLook = lookTo(target)
-            setCam(camLook)
-            task.wait(0.3)
-        end
-        opened[prompt] = true
-        if prompt.HoldDuration > 0 then
-            if not holdPrompt(prompt) then return end
-        elseif type(fireproximityprompt) == "function" then
-            pcall(fireproximityprompt, prompt)
-        else
-            pcall(function() prompt:InputHoldBegin() end)
-            task.wait(prompt.HoldDuration + 0.15)
-            pcall(function() prompt:InputHoldEnd() end)
-        end
-        log("menunggu pintu/aksi (lock pick manual bila perlu)")
-        local t0 = os.clock()
-        while playing and os.clock() - t0 < 30 do
-            if not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= e.text then break end
-            task.wait(0.2)
+
+        -- terkunci bisa butuh 2 tahap: buka kunci, lalu buka pintu
+        for _ = 1, 3 do
+            if not playing then return end
+            if not door or not door.Parent or not door.Enabled then return end
+            if not wantClose and isCloseText(door.ActionText) then
+                log("pintu sudah terbuka")
+                opened[door] = true
+                return
+            end
+
+            local text = door.ActionText
+            local target = promptPos(door)
+            if target then
+                camLook = lookTo(target)
+                setCam(camLook)
+                task.wait(0.3)
+            end
+            if door.HoldDuration > 0 then
+                log("pintu terkunci ('" .. text .. "'), tahan")
+                local restore = equipLockpick()
+                holdPrompt(door)
+                if restore then restore() end
+            elseif type(fireproximityprompt) == "function" then
+                pcall(fireproximityprompt, door)
+            else
+                pcall(function() door:InputHoldBegin() end)
+                task.wait(0.15)
+                pcall(function() door:InputHoldEnd() end)
+            end
+
+            local t0 = os.clock()
+            while playing and os.clock() - t0 < 3 do
+                if not door.Parent or not door.Enabled or door.ActionText ~= text then break end
+                task.wait(0.2)
+            end
+            if wantClose or not isDoorPrompt(door) then return end
+            -- teks tidak berubah: jangan tekan lagi, nanti pintunya malah tertutup
+            if door.Parent and door.Enabled and door.ActionText == text then return end
+            if not door.Parent or not door.Enabled then
+                door = findDoorAt(e) -- prompt diganti dengan yang baru
+            end
         end
     end
 
