@@ -726,7 +726,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v3.4 (01-01-2027)"
+    local VERSI = "v3.6 (01-01-2027)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -918,7 +918,9 @@ do
                 local h, hrp = N.getChar()
                 if h and (not last or (hrp.Position - last).Magnitude >= 2) then
                     last, n = hrp.Position, n + 1
-                    add({ k = "p", x = last.X, y = last.Y, z = last.Z, fast = h.WalkSpeed > baseSpeed * 1.15 },
+                    add({ k = "p", x = last.X, y = last.Y, z = last.Z, fast = h.WalkSpeed > baseSpeed * 1.15,
+                        shift = (UIS:IsKeyDown(Enum.KeyCode.LeftShift) and "LeftShift")
+                            or (UIS:IsKeyDown(Enum.KeyCode.RightShift) and "RightShift") or false },
                         n % 10 == 0 and (n .. " titik jalan") or nil)
                 end
                 if os.clock() - lastSave > 5 then
@@ -981,6 +983,7 @@ do
     end
 
     local camLook = nil
+    local holding = false -- true = sedang tahan E di pintu terkunci
 
     local function setCam(look)
         local cam = workspace.CurrentCamera
@@ -1348,6 +1351,44 @@ do
         end
     end
 
+    -- pintu terkunci: E ditahan terus sampai status pintu berubah
+    local function holdLock(model, prompt)
+        local hum, hrp = N.getChar()
+        local pos = promptPos(prompt)
+        if not hum or not pos then return end
+        if (pos - hrp.Position).Magnitude > prompt.MaxActivationDistance - 1 then
+            N.walkTo(pos, prompt.MaxActivationDistance - 2)
+        end
+        hum, hrp = N.getChar()
+        if not hum then return end
+        hum:MoveTo(hrp.Position)
+        holding = true
+        aimAt(prompt)
+
+        local text, key = prompt.ActionText, prompt.KeyboardKeyCode.Name
+        local function changed()
+            local state, now = doorState(model)
+            return state ~= "locked" or now ~= prompt or prompt.ActionText ~= text
+        end
+        for attempt = 1, 3 do
+            if not playing or changed() then break end
+            log("tahan " .. key .. " sampai terbuka (percobaan " .. attempt .. ")")
+            local began = false
+            local conn = prompt.PromptButtonHoldBegan:Connect(function() began = true end)
+            sendKey(key, true)
+            task.wait(0.2)
+            conn:Disconnect()
+            local direct = not began and prompt.HoldDuration > 0
+            if direct then pcall(function() prompt:InputHoldBegin() end) end
+            local t0 = os.clock()
+            while playing and not changed() and os.clock() - t0 < prompt.HoldDuration + 15 do task.wait(0.05) end
+            sendKey(key, false)
+            if direct then pcall(function() prompt:InputHoldEnd() end) end
+            task.wait(0.3)
+        end
+        holding = false
+    end
+
     local function handleDoor(model, wantClose)
         -- terkunci: pick dulu, kalau pintunya belum ikut terbuka baru tekan Open
         for _ = 1, 3 do
@@ -1365,7 +1406,7 @@ do
             if state == "locked" then
                 log("pintu TERKUNCI, pick lock")
                 local restore = equipLockpick()
-                if prompt.HoldDuration > 0 then holdPrompt(prompt) else press(prompt) end
+                holdLock(model, prompt)
                 if restore then restore() end
             else
                 log("pintu tidak terkunci, buka")
@@ -1420,7 +1461,7 @@ do
         playing = true
         local hasShift, hasClick = false, false
         for _, e in ipairs(route) do
-            if e.k == "key" and e.key:find("Shift") then hasShift = true end
+            if (e.k == "key" and e.key:find("Shift")) or e.shift then hasShift = true end
             if e.k == "click" then hasClick = true end
         end
 
@@ -1442,6 +1483,8 @@ do
             local doors, door, lastScan, lastPick = {}, nil, -10, 0
             -- dipasang setelah kamera bawaan supaya arahnya tidak ditimpa
             Run:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+                -- jangan pindahkan kamera selagi E ditahan
+                if holding and camLook then setCam(camLook) return end
                 local kp = keyTarget and keyTarget:IsDescendantOf(workspace) and keyPos(keyTarget)
                 if kp then
                     setCam(lookTo(kp))
@@ -1465,7 +1508,7 @@ do
                 local hum = N.getChar()
                 if not playing or not N.alive or not hum then break end
                 local k = nearKey()
-                if k then pickupKey(k, held) end
+                if k then pickupKey(k, held) needPress = true end
                 if not playing then break end
                 if e.k == "p" then
                     -- kalau sprint direkam lewat tombol di layar, pakai Shift
@@ -1473,7 +1516,19 @@ do
                         held.LeftShift = e.fast or nil
                         sendKey("LeftShift", e.fast)
                     end
+                    -- samakan Shift dengan kondisi saat direkam (ditahan / dilepas)
+                    if hasShift and e.shift ~= nil then
+                        for _, name in ipairs({ "LeftShift", "RightShift" }) do
+                            local want = e.shift == name
+                            if want ~= (held[name] or false) then
+                                held[name] = want or nil
+                                sendKey(name, want)
+                                if want then needPress = true end
+                            end
+                        end
+                    end
                     if lastHit then
+                        needPress = true
                         local _, root = N.getChar()
                         if root then hum:MoveTo(root.Position) end
                         while playing and os.clock() - lastHit < JEDA_PUKUL do task.wait(0.1) end
@@ -1527,6 +1582,7 @@ do
                         log("drop " .. e.name)
                     elseif e.k == "prompt" then
                         doPrompt(e)
+                        needPress = true -- tekan ulang Shift setelah berhenti di pintu
                         -- lepas kamera, jangan dikunci lagi ke pintu ini
                         doneSpots[#doneSpots + 1] = Vector3.new(e.x, e.y, e.z)
                         camLook = nil
