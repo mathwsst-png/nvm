@@ -693,8 +693,10 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.3 (31-12-2026)"
+    local VERSI = "v2.4 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
+    local TOMBOL_JONGKOK = "LeftControl"
+    local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
     local JARAK_PINTU = 8 -- stud; sedekat ini kamera dikunci ke prompt pintu
     local JEDA_PUKUL = 4 -- detik diam setelah memukul sebelum jalan lagi
     local Run = game:GetService("RunService")
@@ -1075,7 +1077,40 @@ do
         return nil
     end
 
-    local function pickupKey(k)
+    local function crouch(on)
+        if JONGKOK_DITAHAN then
+            sendKey(TOMBOL_JONGKOK, on)
+        else
+            sendKey(TOMBOL_JONGKOK, true)
+            task.wait(0.1)
+            sendKey(TOMBOL_JONGKOK, false)
+        end
+        task.wait(0.4)
+    end
+
+    -- atur jarak: cukup dekat untuk prompt, tapi jangan sampai di atas kunci
+    local function standOff(target, reach)
+        local t0 = os.clock()
+        while playing and os.clock() - t0 < 5 do
+            local hum, hrp = N.getChar()
+            if not hum then return end
+            local away = Vector3.new(hrp.Position.X - target.X, 0, hrp.Position.Z - target.Z)
+            local dir = away.Magnitude > 0.1 and away.Unit or -hrp.CFrame.LookVector
+            if (hrp.Position - target).Magnitude > reach and away.Magnitude > 4 then
+                hum:MoveTo(Vector3.new(target.X, hrp.Position.Y, target.Z) + dir * 4)
+            elseif away.Magnitude < 3 then -- terlalu di atas kunci, mundur
+                hum:MoveTo(Vector3.new(target.X, hrp.Position.Y, target.Z) + dir * 4)
+                if os.clock() - t0 > 1.5 then break end
+            else
+                break
+            end
+            task.wait(0.05)
+        end
+        local hum, hrp = N.getChar()
+        if hum then hum:MoveTo(hrp.Position) end
+    end
+
+    local function pickupKey(k, held)
         local hum, hrp = N.getChar()
         if not hum then return end
         local back = hrp.Position
@@ -1083,11 +1118,13 @@ do
         keyTarget = k
         log("Helikey dekat, ambil dulu")
         local prompt = keyPrompt(k)
-        local reach = prompt and math.max(prompt.MaxActivationDistance - 2, 3) or 3
-        if keyPos(k) and (keyPos(k) - hrp.Position).Magnitude > reach then N.walkTo(keyPos(k), reach) end
-        hum, hrp = N.getChar()
-        if hum then hum:MoveTo(hrp.Position) end
-        task.wait(0.4)
+        local reach = prompt and math.max(prompt.MaxActivationDistance - 1, 4) or 6
+        local shift = (held.LeftShift and "LeftShift") or (held.RightShift and "RightShift")
+        if shift then sendKey(shift, false) end -- jangan lari saat ambil kunci
+        local target = keyPos(k)
+        if target then standOff(target, reach) end
+        local alreadyDown = held[TOMBOL_JONGKOK]
+        if not alreadyDown then crouch(true) end
 
         for _ = 1, 3 do
             if not playing or taken(k) then break end
@@ -1112,7 +1149,9 @@ do
 
         log(taken(k) and "Helikey SUDAH diambil" or "Helikey belum terambil, coba lagi nanti")
         keyTarget, camLook = nil, nil
+        if not alreadyDown then crouch(false) end -- berdiri lagi
         if playing then N.walkTo(back, 3) end -- kembali ke rute
+        if playing and shift then sendKey(shift, true) end
     end
 
     local function findPromptAt(e)
@@ -1225,7 +1264,7 @@ do
                 local hum = N.getChar()
                 if not playing or not N.alive or not hum then break end
                 local k = nearKey()
-                if k then pickupKey(k) end
+                if k then pickupKey(k, held) end
                 if not playing then break end
                 if e.k == "p" then
                     -- kalau sprint direkam lewat tombol di layar, pakai Shift
@@ -1295,7 +1334,7 @@ do
                 prevT = e.t
             end
             local lastKey = playing and nearKey()
-            if lastKey then pickupKey(lastKey) end
+            if lastKey then pickupKey(lastKey, held) end
             keyTarget = nil
             for key in pairs(held) do sendKey(key, false) end
             if mouse then sendClick(mouse.x, mouse.y, false) end
