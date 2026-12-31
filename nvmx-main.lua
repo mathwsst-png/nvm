@@ -224,6 +224,8 @@ do
         vimClick(obj)
     end
 
+    N.vimClick = vimClick
+
     -- ===== langkah PART 1 =====
     table.insert(N.steps, { lobby = true, name = "Jalan ke Job Board", run = function()
         local prompt, pos
@@ -611,7 +613,17 @@ do
         local hum = N.getChar()
         if hum then pcall(function() hum.Health = 0 end) end
         pcall(function() old:BreakJoints() end)
+        local lastClick, tries = 0, 0
         local ok = N.waitFor(function()
+            -- layar "YOU WENT DOWN": langsung tekan Continue (bukan REVIVE)
+            if os.clock() - lastClick > 1 then
+                local b = N.findButton("continue")
+                if b then
+                    lastClick, tries = os.clock(), tries + 1
+                    N.log("Tekan Continue")
+                    if tries == 1 then N.click(b) else N.vimClick(b) end
+                end
+            end
             return lp.Character ~= old and N.getChar() and boardNear()
         end, 60)
         if ok then
@@ -714,7 +726,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.8 (31-12-2026)"
+    local VERSI = "v2.9 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
