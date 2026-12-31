@@ -726,7 +726,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v3.1 (31-12-2026)"
+    local VERSI = "v3.2 (01-01-2027)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -1264,14 +1264,44 @@ do
         return nil
     end
 
+    -- tekan E seperti pemain dulu; cara lain hanya kalau tidak masuk
     local function press(prompt)
-        if type(fireproximityprompt) == "function" then
-            pcall(fireproximityprompt, prompt)
-        else
+        local hum, hrp = N.getChar()
+        local pos = promptPos(prompt)
+        if not hum or not pos then return end
+        if (pos - hrp.Position).Magnitude > prompt.MaxActivationDistance - 1 then
+            N.walkTo(pos, prompt.MaxActivationDistance - 2)
+        end
+
+        local text, fired = prompt.ActionText, false
+        local conn = prompt.Triggered:Connect(function() fired = true end)
+        local function worked()
+            local t0 = os.clock()
+            repeat
+                if fired or not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= text then return true end
+                task.wait(0.05)
+            until os.clock() - t0 > 0.6
+            return false
+        end
+
+        local key = prompt.KeyboardKeyCode.Name
+        sendKey(key, true)
+        task.wait(0.1)
+        sendKey(key, false)
+        local ok = worked()
+        if not ok then
+            log("tombol " .. key .. " tidak masuk, coba cara lain")
             pcall(function() prompt:InputHoldBegin() end)
             task.wait(0.15)
             pcall(function() prompt:InputHoldEnd() end)
+            ok = worked()
         end
+        if not ok and type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+            ok = worked()
+        end
+        conn:Disconnect()
+        if not ok then log("prompt '" .. text .. "' tidak terpicu") end
     end
 
     local function aimAt(prompt)
@@ -1332,6 +1362,7 @@ do
                 now = doorState(model)
             end
             if now == state then log("pintu tidak berubah") return end
+            task.wait(0.4) -- beri waktu pintu mengayun sebelum jalan
         end
     end
 
