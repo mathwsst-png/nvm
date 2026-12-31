@@ -726,7 +726,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v2.9 (31-12-2026)"
+    local VERSI = "v3.0 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -1036,7 +1036,7 @@ do
             or (part:IsA("Model") and part:GetPivot().Position) or part.Position
         camLook = lookTo(pos)
         setCam(camLook)
-        task.wait(0.5) -- tunggu prompt muncul di layar
+        task.wait(0.15) -- tunggu prompt muncul di layar
 
         local began, done = false, false
         local c1 = prompt.PromptButtonHoldBegan:Connect(function() began = true end)
@@ -1047,16 +1047,16 @@ do
             log("tahan " .. key .. " " .. prompt.HoldDuration .. " dtk (percobaan " .. attempt .. ")")
             began = false
             sendKey(key, true)
-            task.wait(0.3)
+            task.wait(0.15)
             local useKey = began
             if not useKey then -- tombol tidak diterima, pakai cara langsung
                 sendKey(key, false)
                 pcall(function() prompt:InputHoldBegin() end)
             end
             local t0 = os.clock()
-            while playing and not done and os.clock() - t0 < prompt.HoldDuration + 1 do task.wait(0.1) end
+            while playing and not done and os.clock() - t0 < prompt.HoldDuration + 0.4 do task.wait(0.03) end
             if useKey then sendKey(key, false) else pcall(function() prompt:InputHoldEnd() end) end
-            task.wait(0.5)
+            if not done then task.wait(0.3) end
         end
         c1:Disconnect()
         c2:Disconnect()
@@ -1263,7 +1263,7 @@ do
                 local before = lp.Character:FindFirstChildOfClass("Tool")
                 hum:EquipTool(t)
                 log("pegang " .. t.Name)
-                task.wait(0.4)
+                task.wait(0.15)
                 return function() -- kembalikan barang sebelumnya
                     hum:UnequipTools()
                     if before and before.Parent == bag then hum:EquipTool(before) end
@@ -1300,7 +1300,7 @@ do
             if target then
                 camLook = lookTo(target)
                 setCam(camLook)
-                task.wait(0.3)
+                task.wait(0.1)
             end
             if door.HoldDuration > 0 then
                 log("pintu terkunci ('" .. text .. "'), tahan")
@@ -1318,7 +1318,7 @@ do
             local t0 = os.clock()
             while playing and os.clock() - t0 < 3 do
                 if not door.Parent or not door.Enabled or door.ActionText ~= text then break end
-                task.wait(0.2)
+                task.wait(0.05)
             end
             if wantClose or not isDoorPrompt(door) then return end
             -- teks tidak berubah: jangan tekan lagi, nanti pintunya malah tertutup
@@ -1417,7 +1417,7 @@ do
                 else
                     local prev = route[i - 1]
                     -- kamera saat berjalan tidak perlu ditunggu, supaya jalan tidak tersendat
-                    if prevT and not (e.k == "cam" and prev and prev.k == "p") then
+                    if prevT and e.k ~= "prompt" and not (e.k == "cam" and prev and prev.k == "p") then
                         task.wait(math.clamp(e.t - prevT, 0, 2))
                     end
                     if e.k == "cam" then
