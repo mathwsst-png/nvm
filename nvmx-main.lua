@@ -726,7 +726,7 @@ do
     local PPS = game:GetService("ProximityPromptService")
     local lp = Players.LocalPlayer
     local FILE = "nvmx_rute.json"
-    local VERSI = "v3.0 (31-12-2026)"
+    local VERSI = "v3.1 (31-12-2026)"
     local JARAK_KUNCI = 10 -- stud; sedekat ini Helikey diambil dulu
     local TOMBOL_JONGKOK = "LeftControl"
     local JONGKOK_DITAHAN = false -- false = CTRL sekali tekan (toggle), true = harus ditahan
@@ -1002,8 +1002,7 @@ do
         local list = {}
         for _, d in ipairs(workspace:GetDescendants()) do
             if d:IsA("ProximityPrompt") then
-                local name = string.lower(d:GetFullName() .. " " .. d.ObjectText .. " " .. d.ActionText)
-                if name:find("door") or name:find("pintu") then list[#list + 1] = d end
+                if d.Name == "DoorPrompt" or d.Name == "LockPrompt" then list[#list + 1] = d end
             end
         end
         return list
@@ -1228,29 +1227,60 @@ do
         return best
     end
 
-    local function isDoorPrompt(d)
-        local name = string.lower(d:GetFullName() .. " " .. d.ObjectText .. " " .. d.ActionText)
-        return name:find("door") ~= nil or name:find("pintu") ~= nil
-            or name:find("unlock") ~= nil or name:find("lockpick") ~= nil
-    end
-
+    -- susunan pintu di game: Model Door > (part Door > DoorPrompt) + (part Knob > LockPrompt)
     local function isCloseText(text)
-        text = string.lower(text)
-        return text:find("close") ~= nil or text:find("tutup") ~= nil
+        return string.lower(text):find("close") ~= nil
     end
 
-    -- pintu dicari dari posisinya, karena teksnya beda antara terkunci dan tidak
-    local function findDoorAt(e)
+    local DOOR_TEXT = { Open = true, Close = true, ["Pick Lock"] = true, Unlock = true }
+
+    local function findDoorModel(e)
+        if not DOOR_TEXT[e.text] then return nil end
         local target = Vector3.new(e.x, e.y, e.z)
-        local best, bestD = nil, 5
+        local best, bestD = nil, 6
         for _, d in ipairs(workspace:GetDescendants()) do
-            if d:IsA("ProximityPrompt") and d.Enabled and (isDoorPrompt(d) or d.ActionText == e.text) then
+            if d:IsA("ProximityPrompt") and (d.Name == "DoorPrompt" or d.Name == "LockPrompt") then
                 local pos = promptPos(d)
                 local dist = pos and (pos - target).Magnitude
-                if dist and dist < bestD then best, bestD = d, dist end
+                if dist and dist < bestD then best, bestD = d.Parent.Parent, dist end
             end
         end
         return best
+    end
+
+    -- "open" = sudah terbuka, "closed" = tidak terkunci, "locked" = harus di-pick
+    local function doorState(model)
+        local lock
+        for _, d in ipairs(model:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Enabled then
+                if d.Name == "DoorPrompt" then
+                    return isCloseText(d.ActionText) and "open" or "closed", d
+                elseif d.Name == "LockPrompt" and (not lock or d.ActionText == "Pick Lock") then
+                    lock = d
+                end
+            end
+        end
+        if lock then return "locked", lock end
+        return nil
+    end
+
+    local function press(prompt)
+        if type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+        else
+            pcall(function() prompt:InputHoldBegin() end)
+            task.wait(0.15)
+            pcall(function() prompt:InputHoldEnd() end)
+        end
+    end
+
+    local function aimAt(prompt)
+        local target = promptPos(prompt)
+        if target then
+            camLook = lookTo(target)
+            setCam(camLook)
+            task.wait(0.1)
+        end
     end
 
     local function equipLockpick()
@@ -1272,61 +1302,54 @@ do
         end
     end
 
-    local function doPrompt(e)
-        local wantClose = isCloseText(e.text)
-        local exact = findPromptAt(e)
-        local door = exact and isDoorPrompt(exact) and exact or findDoorAt(e)
-        if not door or wantClose then
-            -- bukan pintu, atau rekaman memang menutup pintu: teks harus sama
-            if not exact or not exact.Enabled then
-                log("prompt '" .. e.text .. "' tidak ada, lewati")
-                return
-            end
-            door = exact
-        end
-
-        -- terkunci bisa butuh 2 tahap: buka kunci, lalu buka pintu
+    local function handleDoor(model, wantClose)
+        -- terkunci: pick dulu, kalau pintunya belum ikut terbuka baru tekan Open
         for _ = 1, 3 do
             if not playing then return end
-            if not door or not door.Parent or not door.Enabled then return end
-            if not wantClose and isCloseText(door.ActionText) then
-                log("pintu sudah terbuka")
-                opened[door] = true
+            local state, prompt = doorState(model)
+            if not state then log("pintu tidak punya prompt aktif") return end
+            opened[prompt] = true
+            if wantClose then
+                if state == "open" then aimAt(prompt) press(prompt) end
                 return
             end
+            if state == "open" then log("pintu terbuka") return end
 
-            local text = door.ActionText
-            local target = promptPos(door)
-            if target then
-                camLook = lookTo(target)
-                setCam(camLook)
-                task.wait(0.1)
-            end
-            if door.HoldDuration > 0 then
-                log("pintu terkunci ('" .. text .. "'), tahan")
+            aimAt(prompt)
+            if state == "locked" then
+                log("pintu TERKUNCI, pick lock")
                 local restore = equipLockpick()
-                holdPrompt(door)
+                if prompt.HoldDuration > 0 then holdPrompt(prompt) else press(prompt) end
                 if restore then restore() end
-            elseif type(fireproximityprompt) == "function" then
-                pcall(fireproximityprompt, door)
             else
-                pcall(function() door:InputHoldBegin() end)
-                task.wait(0.15)
-                pcall(function() door:InputHoldEnd() end)
+                log("pintu tidak terkunci, buka")
+                press(prompt)
             end
 
-            local t0 = os.clock()
-            while playing and os.clock() - t0 < 3 do
-                if not door.Parent or not door.Enabled or door.ActionText ~= text then break end
+            local t0, now = os.clock(), state
+            while playing and now == state and os.clock() - t0 < 2 do
                 task.wait(0.05)
+                now = doorState(model)
             end
-            if wantClose or not isDoorPrompt(door) then return end
-            -- teks tidak berubah: jangan tekan lagi, nanti pintunya malah tertutup
-            if door.Parent and door.Enabled and door.ActionText == text then return end
-            if not door.Parent or not door.Enabled then
-                door = findDoorAt(e) -- prompt diganti dengan yang baru
-            end
+            if now == state then log("pintu tidak berubah") return end
         end
+    end
+
+    local function doPrompt(e)
+        local model = findDoorModel(e)
+        if model then
+            handleDoor(model, isCloseText(e.text))
+            return
+        end
+
+        local prompt = findPromptAt(e)
+        if not prompt or not prompt.Enabled then
+            log("prompt '" .. e.text .. "' tidak ada, lewati")
+            return
+        end
+        opened[prompt] = true
+        aimAt(prompt)
+        if prompt.HoldDuration > 0 then holdPrompt(prompt) else press(prompt) end
     end
 
     local function stopPlaying()
